@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Suite — Blackjack Advisor (PDA)
 // @namespace    torn-suite
-// @version      1.2.1.202611152353
+// @version      1.2.1.202611160051
 // @description  Basic-strategy advisor, odds, hand tracker, tap mode and GitHub-Gist sync for Torn blackjack. Built from the Torn Suite extension.
 // @match        https://www.torn.com/page.php?sid=blackjack*
 // @match        https://torn.com/page.php?sid=blackjack*
@@ -448,7 +448,7 @@
   let prevState = null;     // table state as of the last response (what the user decided on)
   const debugRing = [];
   let statSort = 'n';
-  let statView = 'table'; // table | mistakes | graph | sync
+  let statView = 'table'; // table | sync
   let sync = { token: '', gist: '', resetAt: 0, last: 0, err: '' };
   let lastAuto = null;     // {src,t}: the last click this script made (tap / key / badge)
 
@@ -752,6 +752,12 @@
   #tsbj-root input.txt{background:#0d1117;color:#e8e8e8;border:1px solid #3a404a;border-radius:6px;font:11px ui-monospace,Menlo,monospace;padding:3px 5px;flex:1;min-width:0}
   #tsbj-root .h{display:flex;align-items:center;gap:4px;padding:6px 8px;background:#1c1f25;cursor:move;font-weight:600;font-size:11px;letter-spacing:.04em;color:#9aa4b2;text-transform:uppercase}
   #tsbj-root .h .ttl{flex:1}
+  #tsbj-root .h .cur{display:none;font:800 14px/1 -apple-system,Arial,sans-serif;letter-spacing:.02em;text-transform:none;min-width:0}
+  #tsbj-root.min{width:auto!important;height:auto!important;max-height:none}
+  #tsbj-root.min .cur{display:inline}
+  #tsbj-root.min .b,#tsbj-root.min .ft,#tsbj-root.min .grip,#tsbj-root.min .h button[data-t],#tsbj-root.min .h [data-k=keys]{display:none}
+  #tsbj-root.min .h{padding:8px 10px;gap:8px}
+  #tsbj-root .h [data-k=min]{font-size:13px;padding:1px 6px}
   #tsbj-root .h button,#tsbj-root .btn{background:none;border:1px solid #3a404a;color:#c9d1d9;border-radius:6px;font:11px Arial;padding:1px 7px;cursor:pointer}
   #tsbj-root .h button.on{background:#2d333b;border-color:#58a6ff}
   #tsbj-root .b{padding:10px;overflow:auto;flex:1 1 auto;min-height:0}
@@ -808,13 +814,21 @@
     css();
     const root = document.createElement('div');
     root.id = 'tsbj-root';
-    root.innerHTML = `<div class="h"><span class="ttl">BJ Advisor</span><button type="button" data-t="hand" class="on">Hand</button><button type="button" data-t="stats">Stats</button><button type="button" data-t="chart">Chart</button><button type="button" data-k="keys" title="Keyboard shortcuts on/off">⌨</button><button type="button" data-k="tap" title="Tap mode: a click/tap anywhere on the page does the suggested option">TAP</button></div><div class="b"></div><div class="ft"></div><div class="grip" title="Drag to resize · double-click to reset size"></div>`;
+    root.innerHTML = `<div class="h"><span class="ttl">BJ Advisor</span><button type="button" data-t="hand" class="on">Hand</button><button type="button" data-t="stats">Stats</button><button type="button" data-t="chart">Chart</button><button type="button" data-k="keys" title="Keyboard shortcuts on/off">⌨</button><button type="button" data-k="tap" title="Tap mode: a click/tap anywhere on the page does the suggested option">TAP</button><span class="cur"></span><button type="button" data-k="min" title="Collapse / expand">▾</button></div><div class="b"></div><div class="ft"></div><div class="grip" title="Drag to resize · double-click to reset size"></div>`;
     document.body.appendChild(root);
     try {
       const pos = JSON.parse(localStorage.getItem('tsbj:pos') || 'null');
       if (pos) { root.style.left = pos.x + 'px'; root.style.top = pos.y + 'px'; root.style.right = 'auto'; root.style.bottom = 'auto'; }
     } catch (e) { /* ignore */ }
     if (window.__tsRec) { window.__tsRec.register('blackjack', { label: 'Blackjack', snapshot: recSnap }); root.querySelector('.h').appendChild(window.__tsRec.button()); }
+    const mb = root.querySelector('[data-k=min]');
+    const setMin = (on) => {
+      root.classList.toggle('min', on); mb.textContent = on ? '▸' : '▾';
+      try { localStorage.setItem('tsbj:min', on ? '1' : '0'); } catch (e) { /* ignore */ }
+    };
+    let startMin = false; try { startMin = localStorage.getItem('tsbj:min') === '1'; } catch (e) { /* ignore */ }
+    setMin(startMin);
+    mb.addEventListener('click', () => setMin(!root.classList.contains('min')));
     const tb = root.querySelector('[data-k=tap]');
     tb.classList.toggle('on', tapOn);
     tb.addEventListener('click', () => { setTap(!tapOn); tb.classList.toggle('on', tapOn); });
@@ -904,6 +918,14 @@
     renderFooter();
   }
 
+  // collapsed header shows the current advice
+  function setCur(action) {
+    const c = ui && ui.querySelector('.h .cur');
+    if (!c) return;
+    c.textContent = action ? (ACTION_LABEL[action] || action) : '';
+    c.style.color = action ? (ACTION_COLOR[action] || '#fff') : '';
+  }
+
   function renderHand(force) {
     const player = readCards('.player-cards');
     const dealer = readCards('.dealer-cards');
@@ -915,13 +937,14 @@
     lastKey = key;
 
     if (!live || player.length < 1 || !dealer.length) {
-      lastAdv = null; clearHighlight();
+      lastAdv = null; clearHighlight(); setCur(null);
       if (tab === 'hand') ui.querySelector('.b').innerHTML = evStrip() + `<div class="idle">Waiting for a hand…</div>`;
       return;
     }
     const adv = player.length === 1 ? splitDraw(player, can) : advise(player, dealer[0], can);
     lastAdv = adv;
     highlight(adv.action);
+    setCur(adv.action);
     if (tab !== 'hand') return;
 
     const h = adv.hand;
@@ -1050,7 +1073,7 @@
 
     let body = '';
     if (statView === 'table') body = statsTable(list);
-    else if (statView === 'mistakes') body = mistakesList(list);
+    else if (statView === 'recent') body = recentList(list);
     else body = syncPanel();
 
     ui.querySelector('.b').innerHTML = `
@@ -1068,9 +1091,10 @@
         <div><b class="${d.now > 0 ? 'neg' : 'pos'}">${d.now > 0 ? '-' + fmt$(d.now).replace('-', '') : 'at peak'}</b><span>now below best</span></div>`; })()}
       </div>
       ${graphs(list, s)}
-      <div class="seg">${seg('table', 'Hands')}${seg('mistakes', 'Moves vs advice' + (s.miss ? ' (' + s.miss + ')' : ''))}${seg('sync', 'Sync & import')}</div>
+      <div class="seg">${seg('table', 'Hands')}${seg('recent', 'Last hands')}${seg('sync', 'Sync')}</div>
       <div class="row">
         <select data-k="range">${opt('all', statRange, 'All time')}${opt('24h', statRange, 'Last 24h')}${opt('7d', statRange, 'Last 7 days')}${opt('30d', statRange, 'Last 30 days')}</select>
+        ${statView === 'recent' ? `<select data-k="lastn">${[20, 50, 100, 200, 500].map((n) => opt(n, lastN, 'Last ' + n)).join('')}</select>` : ''}
         ${statView === 'table' ? `<select data-k="group">${opt('hand', statGroup, 'By starting hand')}${opt('hand+up', statGroup, 'By hand + dealer card')}${opt('up', statGroup, 'By dealer card')}</select>` : ''}
         <span style="flex:1"></span>
         <button class="btn" data-k="csv">CSV</button><button class="btn" data-k="debug">Debug</button><button class="btn" data-k="reset">Reset</button>
@@ -1078,6 +1102,23 @@
       ${body}
       ${broken ? `<div class="sub">${broken} hand${broken === 1 ? '' : 's'} logged before the 11 Nov fix are ignored (their bet size wasn't recorded) — Reset clears them.</div>` : ''}`;
     wireGraphs(list);
+  }
+
+  let lastN = 50;
+  try { lastN = Number(localStorage.getItem('tsbj:lastn')) || 50; } catch (e) { /* ignore */ }
+  const STEP_ABBR = { hit: 'H', stand: 'S', doubleDown: 'D', split: 'P', surrender: 'R', insurance: 'I' };
+  const RES_LABEL = { won: 'Won', dealerLost: 'Won', wonNatural: 'Blackjack', lost: 'Lost', draw: 'Push', surrendered: 'Surr.', insuranceWon: 'Lost', insuranceDraw: 'Push' };
+  function recentList(list) {
+    const rows = list.slice().sort((a, b) => b.t - a.t).slice(0, lastN);
+    if (!rows.length) return '<div class="help">No hands yet.</div>';
+    const G0 = gameEV();
+    return `<div style="max-height:46vh;overflow:auto"><table class="st"><tr><th>When</th><th>Cards</th><th>vs</th><th>Moves</th><th>Dealer</th><th>Result</th><th>Bet</th><th>Net</th><th>EV $</th></tr>
+      ${rows.map((h) => {
+        const moves = (h.steps || []).map((x) => `<span class="${x.a && x.s !== x.a ? 'neg' : ''}" title="${esc(x.h || '')}: ${esc(x.s)}${x.a && x.s !== x.a ? ' (advised ' + esc(x.a) + ')' : ''}">${STEP_ABBR[x.s] || x.s}</span>`).join(' ');
+        const evc = (h.ev0 - (h.cost || 0)) * h.bet;
+        return `<tr><td class="dim">${fmtWhen(h.t)}</td><td>${esc(h.ph && h.ph !== h.p ? h.ph : h.p)}</td><td>${esc(h.up)}</td><td>${moves || '–'}${h.sp ? ' <span class="dim">split</span>' : ''}</td><td class="dim">${esc(h.dh || '')}</td><td>${RES_LABEL[h.res] || esc(h.res || '')}${h.est ? '*' : ''}</td><td>${short$(h.bet)}</td><td class="${h.net > 0 ? 'pos' : h.net < 0 ? 'neg' : ''}">${short$(h.net)}</td><td class="${evc >= 0 ? 'pos' : 'neg'}" title="pre-deal EV ${short$(G0 * h.bet)}">${short$(evc)}</td></tr>`;
+      }).join('')}
+      </table></div>`;
   }
 
   function statsTable(list) {
@@ -1238,18 +1279,25 @@
     if (!sync.token || syncing) return;
     syncing = true;
     try {
-      let remote = { hands: [], resetAt: 0 };
-      if (sync.gist) {
-        const g = await gh('/gists/' + sync.gist);
+      // Find every Torn Suite gist on this GitHub account. Each device that synced before it
+      // knew the gist ID created its own one; the OLDEST becomes the shared gist and the
+      // hands of all of them are merged into it, so desktop and phone end up on the same ID.
+      const all = await gh('/gists?per_page=100');
+      const ours = (Array.isArray(all) ? all : []).filter((g) => g.files && g.files[GIST_FILE]).sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+      const ids = ours.map((g) => g.id);
+      if (ours.length) sync.gist = ours[0].id;           // everyone converges on the oldest
+      else if (sync.gist && !ids.includes(sync.gist)) sync.gist = '';
+      const remotes = [];
+      for (const g0 of ours) {
+        const g = await gh('/gists/' + g0.id);
         const f = g.files && g.files[GIST_FILE];
-        if (f) {
-          const text = f.truncated ? (await http('GET', f.raw_url, {}, undefined)).text : f.content;
-          try { remote = Object.assign(remote, JSON.parse(text)); } catch (e) { /* ignore */ }
-        }
+        if (!f) continue;
+        const text = f.truncated ? (await http('GET', f.raw_url, {}, undefined)).text : f.content;
+        try { remotes.push(JSON.parse(text)); } catch (e) { /* ignore */ }
       }
-      const resetAt = Math.max(sync.resetAt || 0, remote.resetAt || 0);
+      const resetAt = Math.max(sync.resetAt || 0, ...remotes.map((r) => r.resetAt || 0));
       const map = new Map();
-      for (const h of remote.hands || []) if (h.t >= resetAt) map.set(keyOf(h), h);
+      for (const r of remotes) for (const h of r.hands || []) if (h.t >= resetAt) { const k = keyOf(h); const o = map.get(k); if (!o || (o.est && !h.est)) map.set(k, h); }
       for (const h of hands) if (h.t >= resetAt) { const k = keyOf(h); const o = map.get(k); if (!o || (o.est && !h.est)) map.set(k, h); }
       const merged = [...map.values()].sort((a, b) => a.t - b.t).slice(-MAX_HANDS);
       const body = JSON.stringify({ v: 1, updated: Date.now(), resetAt, hands: merged });
@@ -1260,50 +1308,49 @@
       if (keep) pendingRec = hands.find((h) => keyOf(h) === keyOf(keep)) || null;
       store.set({ [DB_KEY]: hands });
       sync.resetAt = resetAt; sync.last = Date.now(); sync.err = '';
+      sync.extra = ids.filter((id) => id !== sync.gist);   // older duplicates, already merged
     } catch (e) {
       sync.err = String(e.message || e);
     } finally {
       syncing = false; saveSync();
-      if (ui && tab === 'stats') renderStats(); else if (ui) renderFooter();
+      if (ui) { lastKey = ''; render(); }
     }
   }
 
   let importMsg = '';
+  let showSetup = false;
   function syncPanel() {
-    const when = sync.last ? new Date(sync.last).toLocaleString() : 'never';
-    return `<div class="help"><b>Share these stats between this computer and Torn PDA.</b> Both save to one private GitHub Gist (a free private file on your GitHub account).<br>
-      1. On github.com: Settings → Developer settings → Personal access tokens → <b>Fine-grained</b> → Account permissions: <b>Gists: Read and write</b> (nothing else).<br>
-      2. Paste the token below and press Sync. The first sync creates the gist and shows its ID.<br>
-      3. On your phone, in the Torn PDA userscript's Sync tab, paste the same token and that gist ID.</div>
-      <div class="row"><span class="sub" style="margin:0;width:62px">Token</span><input class="txt" type="password" data-k="tok" placeholder="github_pat_…" value="${esc(sync.token)}"></div>
-      <div class="row"><span class="sub" style="margin:0;width:62px">Gist ID</span><input class="txt" data-k="gid" placeholder="created on first sync" value="${esc(sync.gist)}"></div>
-      <div class="row"><button class="btn" data-k="dosync">${syncing ? 'Syncing…' : 'Save & sync now'}</button><button class="btn" data-k="unsync">Forget token</button><span class="sub" style="margin:0">Last sync: ${when}</span></div>
-      ${sync.err ? `<div class="note">Sync error: ${esc(sync.err)}</div>` : ''}
-      <div class="sub">Syncs automatically a few seconds after each hand. Reset clears the hands on every synced device.</div>
-      <div class="help" style="margin-top:10px"><b>Import from Torn's log.</b> Open Torn → Log, filter on Casino / Blackjack, select the whole list and copy it, then paste it here. Hands already tracked are skipped; tracked hands with only an estimated result get the exact money from the log.</div>
-      <textarea class="txt" data-k="logtxt" rows="5" style="width:100%;box-sizing:border-box" placeholder="16:26:17 - 11/11/26&#10;You beat the dealer on blackjack and won …"></textarea>
-      <div class="row"><button class="btn" data-k="doimport">Import log</button>${importMsg ? `<span class="sub" style="margin:0">${esc(importMsg)}</span>` : ''}</div>`;
+    const ok = sync.token && sync.gist && sync.last && !sync.err && !showSetup;
+    if (ok) {
+      const valid = hands.filter((h) => h.bet > 0).length;
+      return `<div class="help" style="display:flex;align-items:center;gap:8px"><span style="color:#3fb950;font-size:14px">●</span><div><b>Sync online</b><br><span class="sub" style="margin:0">${syncing ? 'syncing…' : 'last sync ' + fmtWhen(sync.last)} · ${valid} hands</span></div></div>
+      <div class="row"><button class="btn" data-k="dosync">${syncing ? 'Syncing…' : 'Sync now'}</button><button class="btn" data-k="setup">Change token</button><button class="btn" data-k="unsync">Disconnect</button></div>`;
+    }
+    return `<div class="help"><b>Sync between computer and Torn PDA</b><br>Paste a GitHub token with the <b>gist</b> permission (github.com/settings/tokens/new?scopes=gist).</div>
+      <div class="row"><input class="txt" type="password" data-k="tok" placeholder="${sync.token ? 'token saved — paste a new one to replace it' : 'ghp_…'}" autocomplete="off"></div>
+      <div class="row"><button class="btn" data-k="dosync">${syncing ? 'Syncing…' : 'Save & sync'}</button>${sync.token ? '<button class="btn" data-k="unsync">Disconnect</button>' : ''}${showSetup ? '<button class="btn" data-k="cancelsetup">Cancel</button>' : ''}</div>
+      ${sync.err ? `<div class="note">Sync error: ${esc(sync.err)}</div>` : ''}`;
   }
+
 
   function onBodyClick(e) {
     const t = e.target;
     if (e.type === 'change' && t.dataset.k === 'range') { statRange = t.value; renderStats(); return; }
     if (e.type === 'change' && t.dataset.k === 'group') { statGroup = t.value; renderStats(); return; }
+    if (e.type === 'change' && t.dataset.k === 'lastn') { lastN = Number(t.value); try { localStorage.setItem('tsbj:lastn', String(lastN)); } catch (err) { /* ignore */ } renderStats(); return; }
     if (e.type !== 'click') return;
     if (t.dataset.s) { statSort = t.dataset.s; renderStats(); return; }
     if (t.dataset.v) { statView = t.dataset.v; renderStats(); return; }
     if (t.dataset.k === 'dosync') {
-      const tok = ui.querySelector('[data-k=tok]'), gid = ui.querySelector('[data-k=gid]');
-      sync.token = tok ? tok.value.trim() : sync.token; sync.gist = gid ? gid.value.trim() : sync.gist; saveSync();
+      const tok = ui.querySelector('[data-k=tok]');
+      if (tok && tok.value.trim()) { sync.token = tok.value.trim(); sync.err = ''; }
+      showSetup = false; saveSync();
       runSync(); setTimeout(renderStats, 50); return;
     }
-    if (t.dataset.k === 'doimport') {
-      const ta = ui.querySelector('[data-k=logtxt]');
-      const r = importLog(ta ? ta.value : '');
-      importMsg = r.found ? `Found ${r.found} rounds: ${r.added} added, ${r.replaced} updated, ${r.dup} already tracked.` : 'No blackjack rounds found in that text.';
-      renderStats(); renderFooter(); return;
+    if (t.dataset.k === 'setup') { showSetup = true; renderStats(); return; }
+    if (t.dataset.k === 'cancelsetup') { showSetup = false; renderStats(); return;
     }
-    if (t.dataset.k === 'unsync') { sync.token = ''; sync.err = ''; saveSync(); renderStats(); return; }
+    if (t.dataset.k === 'unsync') { sync.token = ''; sync.gist = ''; sync.err = ''; sync.last = 0; showSetup = false; saveSync(); renderStats(); return; }
     if (t.dataset.k === 'reset') {
       if (t.dataset.armed) { hands = []; pendingRec = null; sync.resetAt = Date.now(); saveSync(); save(); renderStats(); renderFooter(); }
       else { t.dataset.armed = '1'; t.textContent = 'Sure?'; setTimeout(() => { if (t.isConnected) { delete t.dataset.armed; t.textContent = 'Reset'; } }, 3000); }
