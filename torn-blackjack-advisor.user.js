@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Suite — Blackjack Advisor (PDA)
 // @namespace    torn-suite
-// @version      1.2.1.202611160051
+// @version      1.2.1.202611160053
 // @description  Basic-strategy advisor, odds, hand tracker, tap mode and GitHub-Gist sync for Torn blackjack. Built from the Torn Suite extension.
 // @match        https://www.torn.com/page.php?sid=blackjack*
 // @match        https://torn.com/page.php?sid=blackjack*
@@ -751,6 +751,7 @@
   #tsbj-root textarea.txt{background:#0d1117;color:#e8e8e8;border:1px solid #3a404a;border-radius:6px;font:11px ui-monospace,Menlo,monospace;padding:4px 5px;margin-top:4px;resize:vertical}
   #tsbj-root input.txt{background:#0d1117;color:#e8e8e8;border:1px solid #3a404a;border-radius:6px;font:11px ui-monospace,Menlo,monospace;padding:3px 5px;flex:1;min-width:0}
   #tsbj-root .h{display:flex;align-items:center;gap:4px;padding:6px 8px;background:#1c1f25;cursor:move;font-weight:600;font-size:11px;letter-spacing:.04em;color:#9aa4b2;text-transform:uppercase}
+  #tsbj-root .h{touch-action:none;user-select:none;-webkit-user-select:none}
   #tsbj-root .h .ttl{flex:1}
   #tsbj-root .h .cur{display:none;font:800 14px/1 -apple-system,Arial,sans-serif;letter-spacing:.02em;text-transform:none;min-width:0}
   #tsbj-root.min{width:auto!important;height:auto!important;max-height:none}
@@ -818,7 +819,7 @@
     document.body.appendChild(root);
     try {
       const pos = JSON.parse(localStorage.getItem('tsbj:pos') || 'null');
-      if (pos) { root.style.left = pos.x + 'px'; root.style.top = pos.y + 'px'; root.style.right = 'auto'; root.style.bottom = 'auto'; }
+      if (pos) { root.style.left = Math.max(0, Math.min(window.innerWidth - 60, pos.x)) + 'px'; root.style.top = Math.max(0, Math.min(window.innerHeight - 30, pos.y)) + 'px'; root.style.right = 'auto'; root.style.bottom = 'auto'; }
     } catch (e) { /* ignore */ }
     if (window.__tsRec) { window.__tsRec.register('blackjack', { label: 'Blackjack', snapshot: recSnap }); root.querySelector('.h').appendChild(window.__tsRec.button()); }
     const mb = root.querySelector('[data-k=min]');
@@ -844,19 +845,24 @@
       render();
     }));
     const h = root.querySelector('.h');
-    h.addEventListener('mousedown', (e) => {
-      if (e.target.tagName === 'BUTTON') return;
+    // drag by the header — pointer events so it works with mouse, trackpad and touch (Torn PDA)
+    h.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button, input, select, a')) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
       const r = root.getBoundingClientRect();
       const dx = e.clientX - r.left, dy = e.clientY - r.top;
+      h.setPointerCapture(e.pointerId);
       const mv = (ev) => {
-        root.style.left = Math.max(0, ev.clientX - dx) + 'px'; root.style.top = Math.max(0, ev.clientY - dy) + 'px';
+        const x = Math.max(0, Math.min(window.innerWidth - 60, ev.clientX - dx));
+        const y = Math.max(0, Math.min(window.innerHeight - 30, ev.clientY - dy));
+        root.style.left = x + 'px'; root.style.top = y + 'px';
         root.style.right = 'auto'; root.style.bottom = 'auto';
       };
       const up = () => {
-        document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
+        h.removeEventListener('pointermove', mv); h.removeEventListener('pointerup', up); h.removeEventListener('pointercancel', up);
         try { localStorage.setItem('tsbj:pos', JSON.stringify({ x: parseInt(root.style.left, 10), y: parseInt(root.style.top, 10) })); } catch (err) { /* ignore */ }
       };
-      document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+      h.addEventListener('pointermove', mv); h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
       e.preventDefault();
     });
     // resize: drag the bottom-right grip (mouse, trackpad or touch). Sizes are remembered
