@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Suite — Blackjack Advisor (PDA)
 // @namespace    torn-suite
-// @version      1.2.1.202611280924
+// @version      1.2.1.202611280946
 // @description  Basic-strategy advisor, odds, hand tracker, tap mode and GitHub-Gist sync for Torn blackjack. Built from the Torn Suite extension.
 // @match        https://www.torn.com/page.php?sid=blackjack*
 // @match        https://torn.com/page.php?sid=blackjack*
@@ -1114,7 +1114,7 @@
         <div><b>${short$(d.peakNow)}</b><span>best balance reached</span></div>
         <div><b class="${d.now > 0 ? 'neg' : 'pos'}">${d.now > 0 ? '-' + fmt$(d.now).replace('-', '') : 'at peak'}</b><span>now below best</span></div>`; })()}
       </div>
-      ${statView === 'sync' ? '<div class="gt">Sync</div>' + syncPanel() : graphs(list, s)}
+      ${statView === 'sync' ? '<div class="gt">Sync</div>' + syncPanel() + (hasExt ? importPanel() : '') : graphs(list, s)}
       <div class="seg">${seg('table', 'Hands')}${seg('recent', 'Last hands')}${seg('sync', 'Sync')}</div>
       <div class="row">
         <select data-k="range">${opt('all', statRange, 'All time')}${opt('24h', statRange, 'Last 24h')}${opt('7d', statRange, 'Last 7 days')}${opt('30d', statRange, 'Last 30 days')}</select>
@@ -1342,6 +1342,12 @@
   }
 
   let importMsg = '';
+  function importPanel() {
+    return `<div class="gt">Import Torn log</div>
+      <div class="sub" style="margin:0 0 4px">Torn → Log → filter Casino / Blackjack → copy the whole list → paste here.</div>
+      <textarea class="txt" data-k="logtxt" rows="5" style="width:100%;box-sizing:border-box" placeholder="16:26:17 - 11/11/26&#10;You beat the dealer on blackjack and won …"></textarea>
+      <div class="row"><button class="btn" data-k="doimport">Import log</button>${importMsg ? `<span class="sub" style="margin:0">${esc(importMsg)}</span>` : ''}</div>`;
+  }
   let showSetup = false;
   function syncPanel() {
     const ok = sync.token && sync.gist && sync.last && !sync.err && !showSetup;
@@ -1372,6 +1378,12 @@
       runSync(); setTimeout(renderStats, 50); return;
     }
     if (t.dataset.k === 'setup') { showSetup = true; renderStats(); return; }
+    if (t.dataset.k === 'doimport') {
+      const ta = ui.querySelector('[data-k=logtxt]');
+      const r = importLog(ta ? ta.value : '');
+      importMsg = r.found ? `Found ${r.found} rounds: ${r.added} added, ${r.replaced} updated, ${r.dup} already tracked.` : 'No blackjack rounds found in that text.';
+      renderStats(); renderFooter(); return;
+    }
     if (t.dataset.k === 'cancelsetup') { showSetup = false; renderStats(); return;
     }
     if (t.dataset.k === 'unsync') { sync.token = ''; sync.gist = ''; sync.err = ''; sync.last = 0; showSetup = false; saveSync(); renderStats(); return; }
