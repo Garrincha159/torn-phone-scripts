@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Suite — Blackjack Advisor (PDA)
 // @namespace    torn-suite
-// @version      1.2.1.202611160053
+// @version      1.2.1.202611280924
 // @description  Basic-strategy advisor, odds, hand tracker, tap mode and GitHub-Gist sync for Torn blackjack. Built from the Torn Suite extension.
 // @match        https://www.torn.com/page.php?sid=blackjack*
 // @match        https://torn.com/page.php?sid=blackjack*
@@ -815,7 +815,7 @@
     css();
     const root = document.createElement('div');
     root.id = 'tsbj-root';
-    root.innerHTML = `<div class="h"><span class="ttl">BJ Advisor</span><button type="button" data-t="hand" class="on">Hand</button><button type="button" data-t="stats">Stats</button><button type="button" data-t="chart">Chart</button><button type="button" data-k="keys" title="Keyboard shortcuts on/off">⌨</button><button type="button" data-k="tap" title="Tap mode: a click/tap anywhere on the page does the suggested option">TAP</button><span class="cur"></span><button type="button" data-k="min" title="Collapse / expand">▾</button></div><div class="b"></div><div class="ft"></div><div class="grip" title="Drag to resize · double-click to reset size"></div>`;
+    root.innerHTML = `<div class="h"><span class="ttl">BJ Advisor</span><button type="button" data-t="hand" class="on">Hand</button><button type="button" data-t="stats">Stats</button><button type="button" data-t="chart">Chart</button><button type="button" data-k="keys" title="Keyboard shortcuts on/off">⌨</button><button type="button" data-k="tap" title="Tap mode: a click/tap anywhere on the page does the suggested option">TAP</button><span class="cur"></span><button type="button" data-k="cloud" title="Sync">☁</button><button type="button" data-k="min" title="Collapse / expand">▾</button></div><div class="b"></div><div class="ft"></div><div class="grip" title="Drag to resize · double-click to reset size"></div>`;
     document.body.appendChild(root);
     try {
       const pos = JSON.parse(localStorage.getItem('tsbj:pos') || 'null');
@@ -830,6 +830,14 @@
     let startMin = false; try { startMin = localStorage.getItem('tsbj:min') === '1'; } catch (e) { /* ignore */ }
     setMin(startMin);
     mb.addEventListener('click', () => setMin(!root.classList.contains('min')));
+    root.querySelector('[data-k=cloud]').addEventListener('click', () => {
+      if (root.classList.contains('min')) { root.classList.remove('min'); mb.textContent = '▾'; try { localStorage.setItem('tsbj:min', '0'); } catch (e) { /* ignore */ } }
+      tab = 'stats'; statView = 'sync';
+      root.querySelectorAll('.h button[data-t]').forEach((x) => x.classList.toggle('on', x.dataset.t === 'stats'));
+      root.classList.add('wide'); applySize(root); lastKey = ''; render();
+      const b = root.querySelector('.b'); if (b) b.scrollTop = 0;
+    });
+    paintCloud();
     const tb = root.querySelector('[data-k=tap]');
     tb.classList.toggle('on', tapOn);
     tb.addEventListener('click', () => { setTap(!tapOn); tb.classList.toggle('on', tapOn); });
@@ -905,6 +913,16 @@
       root.style.height = Math.min(sz.h, window.innerHeight - 8) + 'px';
       root.classList.add('sized');
     } else { root.style.width = ''; root.style.height = ''; root.classList.remove('sized'); }
+  }
+
+  // header cloud: green = synced, red = error, grey = not set up
+  function paintCloud() {
+    const c = ui && ui.querySelector('[data-k=cloud]') || document.querySelector('#tsbj-root [data-k=cloud]');
+    if (!c) return;
+    const st = !sync.token ? 'off' : sync.err ? 'err' : sync.last ? 'ok' : 'off';
+    c.style.color = st === 'ok' ? '#3fb950' : st === 'err' ? '#ff7b72' : '#8b949e';
+    c.style.borderColor = st === 'ok' ? '#3fb950' : st === 'err' ? '#ff7b72' : '';
+    c.title = st === 'ok' ? 'Sync online' : st === 'err' ? 'Sync error: ' + sync.err : 'Sync not set up — tap to set up';
   }
 
   function renderFooter() {
@@ -1080,7 +1098,7 @@
     let body = '';
     if (statView === 'table') body = statsTable(list);
     else if (statView === 'recent') body = recentList(list);
-    else body = syncPanel();
+    else body = '';
 
     ui.querySelector('.b').innerHTML = `
       <div class="vd" style="color:${v.c}">${s.n ? `${v.t} — ${s.z >= 0 ? '+' : ''}${s.z.toFixed(2)}σ (better than ${pctile}% of outcomes)` : 'Play some hands — every round is logged automatically.'}</div>
@@ -1096,7 +1114,7 @@
         <div><b>${short$(d.peakNow)}</b><span>best balance reached</span></div>
         <div><b class="${d.now > 0 ? 'neg' : 'pos'}">${d.now > 0 ? '-' + fmt$(d.now).replace('-', '') : 'at peak'}</b><span>now below best</span></div>`; })()}
       </div>
-      ${graphs(list, s)}
+      ${statView === 'sync' ? '<div class="gt">Sync</div>' + syncPanel() : graphs(list, s)}
       <div class="seg">${seg('table', 'Hands')}${seg('recent', 'Last hands')}${seg('sync', 'Sync')}</div>
       <div class="row">
         <select data-k="range">${opt('all', statRange, 'All time')}${opt('24h', statRange, 'Last 24h')}${opt('7d', statRange, 'Last 7 days')}${opt('30d', statRange, 'Last 30 days')}</select>
@@ -1319,7 +1337,7 @@
       sync.err = String(e.message || e);
     } finally {
       syncing = false; saveSync();
-      if (ui) { lastKey = ''; render(); }
+      if (ui) { lastKey = ''; render(); paintCloud(); }
     }
   }
 
