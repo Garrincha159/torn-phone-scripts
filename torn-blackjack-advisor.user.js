@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Suite — Blackjack Advisor (PDA)
 // @namespace    torn-suite
-// @version      1.2.1.202611280946
+// @version      1.2.1.202611280958
 // @description  Basic-strategy advisor, odds, hand tracker, tap mode and GitHub-Gist sync for Torn blackjack. Built from the Torn Suite extension.
 // @match        https://www.torn.com/page.php?sid=blackjack*
 // @match        https://torn.com/page.php?sid=blackjack*
@@ -1106,7 +1106,7 @@
         <div><b>${s.n}</b><span>hands (${s.w}W ${s.p}P ${s.l}L)</span></div>
         <div><b>${fmt$(s.exp)}</b><span>expected before the deal (${pct(s.bet ? s.exp / s.bet : 0)} of ${short$(s.bet)} bet)</span></div>
         <div><b class="${s.net >= 0 ? 'pos' : 'neg'}">${fmt$(s.net)}</b><span>actual result</span></div>
-        <div><b class="${s.luck >= 0 ? 'pos' : 'neg'}">${fmt$(s.luck)}</b><span>luck · cards <span class="${s.cardLuck >= 0 ? 'pos' : 'neg'}">${short$(s.cardLuck)}</span> · play <span class="${s.playLuck >= 0 ? 'pos' : 'neg'}">${short$(s.playLuck)}</span></span></div>
+        <div><b class="${s.luck >= 0 ? 'pos' : 'neg'}">${fmt$(s.luck)}</b><span>luck = starting hands <span class="${s.cardLuck >= 0 ? 'pos' : 'neg'}">${short$(s.cardLuck)}</span> + cards after the deal <span class="${s.playLuck >= 0 ? 'pos' : 'neg'}">${short$(s.playLuck)}</span></span></div>
         <div title="Standard deviation of your total result"><b>±${short$(s.sd)}</b><span>normal swing (1σ)</span></div>
         <div><b>${follow}</b><span>moves as advised · ${s.miss} differ</span></div>
         ${(() => { const d = drawdown(list); return `
@@ -1200,7 +1200,7 @@
     const pts = []; for (let i = 0; i <= 120; i++) { const x = lo + (hi - lo) * i / 120; pts.push([xr(x), yr(pdf(x))]); }
     const area = (a, b) => { const p = pts.filter(([x]) => x >= xr(a) - 0.01 && x <= xr(b) + 0.01); return `M${p[0][0]},${yr(0)} ` + p.map(([x, y]) => `L${x.toFixed(1)},${y.toFixed(1)}`).join(' ') + ` L${p[p.length - 1][0]},${yr(0)} Z`; };
     const ax = xr(s.net);
-    const ticks = [-2, -1, 0, 1, 2].map((k) => `<line x1="${xr(s.exp + k * s.sd)}" x2="${xr(s.exp + k * s.sd)}" y1="${yr(0)}" y2="${yr(0) + 4}" stroke="${G.muted}"/><text x="${xr(s.exp + k * s.sd)}" y="${H - 6}" text-anchor="middle" fill="${G.muted}">${k === 0 ? 'expected' : (k > 0 ? '+' : '') + k + 'σ'}</text>`).join('');
+    const ticks = [-2, -1, 0, 1, 2].map((k) => `<line x1="${xr(s.exp + k * s.sd)}" x2="${xr(s.exp + k * s.sd)}" y1="${yr(0)}" y2="${yr(0) + 4}" stroke="${G.muted}"/><text x="${xr(s.exp + k * s.sd)}" y="${H - 6}" text-anchor="middle" fill="${k === 0 ? G.ink : G.muted}" ${k === 0 ? 'font-weight="700"' : ''}>${k === 0 ? 'expected ' + short$(s.exp) : (k > 0 ? '+' : '') + k + 'σ'}</text>`).join('');
     const out = s.net < lo || s.net > hi;
     const bell = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Normal distribution of expected results with your result marked">
       <path d="${area(s.exp - 2 * s.sd, s.exp + 2 * s.sd)}" fill="${G.band2}"/>
@@ -1210,7 +1210,7 @@
       ${ticks}
       <line x1="${ax}" x2="${ax}" y1="${padT - 18}" y2="${yr(0)}" stroke="${G.actual}" stroke-width="2"/>
       <circle cx="${ax}" cy="${yr(pdf(Math.min(hi, Math.max(lo, s.net))))}" r="4" fill="${G.actual}" stroke="#15171b" stroke-width="2"/>
-      <text x="${ax > W / 2 ? ax - 6 : ax + 6}" y="${padT - 8}" text-anchor="${ax > W / 2 ? 'end' : 'start'}" fill="${G.ink}" font-weight="700">you: ${short$(s.net)}${out ? ' (off the chart)' : ''}</text>
+      <text x="${ax > W / 2 ? ax - 6 : ax + 6}" y="${padT - 8}" text-anchor="${ax > W / 2 ? 'end' : 'start'}" fill="${G.ink}" font-weight="700">you: ${short$(s.net)} · ${s.z >= 0 ? '+' : ''}${s.z.toFixed(1)}σ${out ? ' (off the chart)' : ''}</text>
     </svg>`;
     // 2) running total vs expected, with the ±1σ / ±2σ band
     const sorted = list.slice().sort((a, b) => a.t - b.t);
@@ -1237,7 +1237,7 @@
       <rect x="${pl}" y="0" width="${W - pl - padR}" height="${H2}" fill="transparent" data-hit/>
     </svg>`;
     graphs._series = series; graphs._geo = { X, W, pl, padR, N };
-    return `<div class="gt">Where your total sits among all likely outcomes</div>
+    return `<div class="gt">Where your total sits among all likely outcomes <span style="font-size:12px;font-weight:600;color:#8b949e">· 1σ = ${short$(s.sd)}</span></div>
       <div class="gwrap">${bell}</div>
       <div class="gt">Running total vs expected</div>
       <div class="glegend"><span><i style="border-color:${G.actual}"></i>your money</span><span><i style="border-color:${G.expected};border-top-style:dashed"></i>expected</span><span><i style="border-top:8px solid ${G.band1};height:0"></i>normal range (±1σ, ±2σ)</span><span><i style="border-color:${G.zero};border-top-style:dashed"></i>$0 break-even</span></div>
