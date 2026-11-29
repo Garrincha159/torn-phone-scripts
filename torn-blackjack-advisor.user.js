@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Suite — Blackjack Advisor (PDA)
 // @namespace    torn-suite
-// @version      1.2.1.202611291235
+// @version      1.2.1.202611291338
 // @description  Basic-strategy advisor, odds, hand tracker, tap mode and GitHub-Gist sync for Torn blackjack. Built from the Torn Suite extension.
 // @match        https://www.torn.com/page.php?sid=blackjack*
 // @match        https://torn.com/page.php?sid=blackjack*
@@ -696,7 +696,7 @@
       cum += h.net;
       if (cum > peak) { peak = cum; peakAt = i + 1; peakT = h.t; }
     });
-    return Object.assign(best, { now: peak - cum, peakNow: peak, n: sorted.length });
+    return Object.assign(best, { now: peak - cum, peakNow: peak, peakNowAt: peakAt, peakNowT: peakT, n: sorted.length });
   }
 
   function summarise(list) {
@@ -1129,22 +1129,24 @@
 
     ui.querySelector('.b').innerHTML = `
       <div class="vd" style="color:${v.c}">${s.n ? `${v.t} — ${s.z >= 0 ? '+' : ''}${s.z.toFixed(2)}σ (better than ${pctile}% of outcomes)` : 'Play some hands — every round is logged automatically.'}</div>
-      <div class="kpi">
+      ${(() => {
+        const d = drawdown(list);
+        const rf = liveRefills(rangeFrom()); const rc = rf.reduce((a, x) => a + refillCost(x), 0); const pts = rf.reduce((a, x) => a + (x.pts || 0), 0);
+        const preDeal = gameEV() * s.bet;           // before any card: game EV at your bets
+        const dealt = s.expPerfect;                  // after the deal: your two cards + dealer card, perfect play
+        const played = s.expCards;                   // after your moves
+        const cls = (v) => (v >= 0 ? 'pos' : 'neg');
+        return `<div class="kpi">
         <div><b>${s.n}</b><span>hands (${s.w}W ${s.p}P ${s.l}L)</span></div>
-        <div><b>${fmt$(s.exp)}</b><span>expected before the deal (${pct(s.bet ? s.exp / s.bet : 0)} of ${short$(s.bet)} bet)</span></div>
-        <div><b class="${s.net >= 0 ? 'pos' : 'neg'}">${fmt$(s.net)}</b><span>actual result</span></div>
-        <div><b class="${s.luck >= 0 ? 'pos' : 'neg'}">${fmt$(s.luck)}</b><span>luck = starting hands <span class="${s.cardLuck >= 0 ? 'pos' : 'neg'}">${short$(s.cardLuck)}</span> + cards after the deal <span class="${s.playLuck >= 0 ? 'pos' : 'neg'}">${short$(s.playLuck)}</span></span></div>
-        <div title="Standard deviation of your total result"><b>±${short$(s.sd)}</b><span>normal swing (1σ)</span></div>
-        <div><b>${follow}</b><span>moves as advised · ${s.miss} differ</span></div>
-        ${(() => { const d = drawdown(list); return `
-        <div title="Largest fall from a peak to a later low, counting the bet on the table at the low (hand ${d.to}, ${short$(d.bet)} staked)"><b class="${d.dd > 0 ? 'neg' : ''}">${d.dd > 0 ? '-' : ''}${fmt$(d.dd).replace('-', '')}</b><span>max drawdown · ${d.tTo ? fmtWhen(d.tTo) : '–'} (from ${d.tFrom ? fmtWhen(d.tFrom) : 'start'})</span></div>
-        <div><b>${short$(d.peakNow)}</b><span>best balance reached</span></div>
-        <div><b class="${d.now > 0 ? 'neg' : 'pos'}">${d.now > 0 ? '-' + fmt$(d.now).replace('-', '') : 'at peak'}</b><span>now below best</span></div>`; })()}
-        ${(() => { const rf = liveRefills(rangeFrom()); const c = rf.reduce((a, x) => a + refillCost(x), 0); const pts = rf.reduce((a, x) => a + (x.pts || 0), 0); return `
-        <div><b class="${c > 0 ? 'neg' : ''}">${c > 0 ? '-' : ''}${fmt$(c).replace('-', '')}</b><span>token refills · ${rf.length} (${pts} pts)</span> <button class="btn" data-k="refill" title="Add a casino token refill" style="margin-top:3px;font-weight:700">+ refill</button></div>
-        <div><b class="${s.net - c >= 0 ? 'pos' : 'neg'}">${fmt$(s.net - c)}</b><span>result after refills</span></div>
-        <div><b>${s.n ? short$(c / s.n) : '–'}</b><span>refill cost per hand</span></div>`; })()}
-      </div>
+        <div><b class="${cls(preDeal)}">${fmt$(preDeal)}</b><span>expected before the deal (${pct(gameEV())} of ${short$(s.bet)} bet)</span></div>
+        <div><b class="${cls(s.net)}">${fmt$(s.net)}</b><span>actual result</span><b class="${d.dd > 0 ? 'neg' : ''}" style="margin-top:6px">${d.dd > 0 ? '-' : ''}${fmt$(d.dd).replace('-', '')}</b><span>max drawdown · hand ${d.to || '–'} · ${d.tTo ? fmtWhen(d.tTo) : '–'}</span></div>
+        <div title="Standard deviation of your total result"><b>±${short$(s.sd)}</b><span>standard deviation (1σ)</span></div>
+        <div><b class="${cls(dealt)}">${fmt$(dealt)}</b><span>expected from your starting hands + dealer card</span></div>
+        <div><b>${short$(d.peakNow)}</b><span>best balance · hand ${d.peakNowAt || '–'} · ${d.peakNowT ? fmtWhen(d.peakNowT) : '–'}${d.now > 0 ? ` · now ${short$(-d.now)}` : ' · at peak'}</span></div>
+        <div><b class="${cls(s.luck)}">${fmt$(s.luck)}</b><span>luck = starting hands <span class="${cls(s.cardLuck)}">${short$(s.cardLuck)}</span> + cards after the deal <span class="${cls(s.playLuck)}">${short$(s.playLuck)}</span></span></div>
+        <div><b class="${cls(played)}">${fmt$(played)}</b><span>expected after your moves${s.miss ? ` (${s.miss} differed from advice)` : ''}</span></div>
+        <div><b class="${rc > 0 ? 'neg' : ''}">${rc > 0 ? '-' : ''}${fmt$(rc).replace('-', '')}</b><span>token refills · ${rf.length} (${pts} pts) · after refills <span class="${cls(s.net - rc)}">${short$(s.net - rc)}</span></span> <button class="btn" data-k="refill" title="Add a casino token refill" style="margin-top:3px;font-weight:700">+ refill</button></div>
+      </div>`; })()}
       ${refillOpen ? refillPanel() : ''}
       ${statView === 'sync' ? '<div class="gt">Sync</div>' + syncPanel() + (hasExt ? importPanel() : '') : graphs(list, s)}
       <div class="seg">${seg('table', 'Hands')}${seg('recent', 'Last hands')}${seg('sync', 'Sync')}</div>
