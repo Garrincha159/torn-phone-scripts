@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Suite — Blackjack Advisor (PDA)
 // @namespace    torn-suite
-// @version      1.2.1.202611291338
+// @version      1.2.1.202611291348
 // @description  Basic-strategy advisor, odds, hand tracker, tap mode and GitHub-Gist sync for Torn blackjack. Built from the Torn Suite extension.
 // @match        https://www.torn.com/page.php?sid=blackjack*
 // @match        https://torn.com/page.php?sid=blackjack*
@@ -1088,6 +1088,13 @@
 
   // ---------- token refills ----------
   let refillOpen = false;
+  let refillFlash = false;
+  let refillPts = 30;
+  try { refillPts = Number(localStorage.getItem('tsbj:rpts')) || 30; } catch (e) { /* ignore */ }
+  function addRefill(pts, ppv, t) {
+    refills.push({ id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: t || Date.now(), pts, ppv, u: Date.now() });
+    saveRefills();
+  }
   let lastPpv = 0;
   try { lastPpv = Number(localStorage.getItem('tsbj:ppv')) || 0; } catch (e) { /* ignore */ }
   const rangeFrom = () => { const r = { all: 0, '24h': 864e5, '7d': 7 * 864e5, '30d': 30 * 864e5 }[statRange]; return r ? Date.now() - r : 0; };
@@ -1096,15 +1103,19 @@
     const list = liveRefills(0).slice().sort((a, b) => b.t - a.t);
     return `<div class="gt">Casino token refills</div>
       <div class="row" style="flex-wrap:wrap">
-        <label class="sub" style="margin:0">Points <input class="txt" data-k="rpts" type="number" min="1" value="30" style="width:60px;flex:none"></label>
+        <label class="sub" style="margin:0">Points per refill <input class="txt" data-k="rpts" type="number" min="1" value="${refillPts}" style="width:60px;flex:none"></label>
         <label class="sub" style="margin:0">$ per point <input class="txt" data-k="rppv" type="number" min="0" step="1000" value="${lastPpv || ''}" placeholder="e.g. 45000" style="width:100px;flex:none"></label>
-        <label class="sub" style="margin:0">When <input class="txt" data-k="rwhen" type="datetime-local" value="${now}" style="width:170px;flex:none"></label>
-        <button class="btn" data-k="raddok" style="font-weight:700">Add</button><button class="btn" data-k="refill">Close</button>
+        <button class="btn" data-k="rsave" style="font-weight:700">Save</button>
+      </div>
+      <div class="row" style="flex-wrap:wrap">
+        <label class="sub" style="margin:0">Past refill on <input class="txt" data-k="rwhen" type="datetime-local" value="${now}" style="width:170px;flex:none"></label>
+        <button class="btn" data-k="raddok">Add</button><button class="btn" data-k="refill">Close</button>
       </div>
       ${list.length ? `<div style="max-height:22vh;overflow:auto"><table class="st"><tr><th>When</th><th>Points</th><th>$/point</th><th>Cost</th><th></th></tr>
         ${list.map((x) => `<tr><td class="dim">${fmtWhen(x.t)}</td><td>${x.pts}</td><td>${short$(x.ppv)}</td><td class="neg">-${short$(refillCost(x)).replace('-', '')}</td><td><button class="btn" data-k="rdel" data-id="${esc(x.id)}" title="Delete">×</button></td></tr>`).join('')}
       </table></div>` : ''}`;
   }
+
 
   function filtered() {
     const now = Date.now();
@@ -1139,13 +1150,13 @@
         return `<div class="kpi">
         <div><b>${s.n}</b><span>hands (${s.w}W ${s.p}P ${s.l}L)</span></div>
         <div><b class="${cls(preDeal)}">${fmt$(preDeal)}</b><span>expected before the deal (${pct(gameEV())} of ${short$(s.bet)} bet)</span></div>
-        <div><b class="${cls(s.net)}">${fmt$(s.net)}</b><span>actual result</span><b class="${d.dd > 0 ? 'neg' : ''}" style="margin-top:6px">${d.dd > 0 ? '-' : ''}${fmt$(d.dd).replace('-', '')}</b><span>max drawdown · hand ${d.to || '–'} · ${d.tTo ? fmtWhen(d.tTo) : '–'}</span></div>
+        <div><b class="${cls(s.net - rc)}">${fmt$(s.net - rc)}</b><span>actual result${rc ? ` (games ${short$(s.net)} − refills ${short$(rc).replace('-', '')})` : ''}</span><b class="${d.dd > 0 ? 'neg' : ''}" style="margin-top:6px">${d.dd > 0 ? '-' : ''}${fmt$(d.dd).replace('-', '')}</b><span>max drawdown · hand ${d.to || '–'} · ${d.tTo ? fmtWhen(d.tTo) : '–'}</span></div>
         <div title="Standard deviation of your total result"><b>±${short$(s.sd)}</b><span>standard deviation (1σ)</span></div>
         <div><b class="${cls(dealt)}">${fmt$(dealt)}</b><span>expected from your starting hands + dealer card</span></div>
         <div><b>${short$(d.peakNow)}</b><span>best balance · hand ${d.peakNowAt || '–'} · ${d.peakNowT ? fmtWhen(d.peakNowT) : '–'}${d.now > 0 ? ` · now ${short$(-d.now)}` : ' · at peak'}</span></div>
         <div><b class="${cls(s.luck)}">${fmt$(s.luck)}</b><span>luck = starting hands <span class="${cls(s.cardLuck)}">${short$(s.cardLuck)}</span> + cards after the deal <span class="${cls(s.playLuck)}">${short$(s.playLuck)}</span></span></div>
         <div><b class="${cls(played)}">${fmt$(played)}</b><span>expected after your moves${s.miss ? ` (${s.miss} differed from advice)` : ''}</span></div>
-        <div><b class="${rc > 0 ? 'neg' : ''}">${rc > 0 ? '-' : ''}${fmt$(rc).replace('-', '')}</b><span>token refills · ${rf.length} (${pts} pts) · after refills <span class="${cls(s.net - rc)}">${short$(s.net - rc)}</span></span> <button class="btn" data-k="refill" title="Add a casino token refill" style="margin-top:3px;font-weight:700">+ refill</button></div>
+        <div><b class="${rc > 0 ? 'neg' : ''}">${rc > 0 ? '-' : ''}${fmt$(rc).replace('-', '')}</b><span>token refills · ${rf.length} (${pts} pts)</span> <div style="display:flex;gap:4px;margin-top:3px"><button class="btn" data-k="raddquick" title="Add a refill now: ${refillPts} pts × ${lastPpv ? short$(lastPpv) : '?'} per point" style="font-weight:700">+ refill${refillFlash ? ' ✓' : ''}</button><button class="btn" data-k="refill" title="Refill settings and list">⚙</button></div></div>
       </div>`; })()}
       ${refillOpen ? refillPanel() : ''}
       ${statView === 'sync' ? '<div class="gt">Sync</div>' + syncPanel() + (hasExt ? importPanel() : '') : graphs(list, s)}
@@ -1417,15 +1428,26 @@
     }
     if (t.dataset.k === 'setup') { showSetup = true; renderStats(); return; }
     if (t.dataset.k === 'refill') { refillOpen = !refillOpen; renderStats(); return; }
+    const readRefillSettings = () => {
+      const p = Number((ui.querySelector('[data-k=rpts]') || {}).value) || refillPts;
+      const v = Number((ui.querySelector('[data-k=rppv]') || {}).value) || 0;
+      refillPts = p; if (v > 0) lastPpv = v;
+      try { localStorage.setItem('tsbj:rpts', String(refillPts)); if (lastPpv) localStorage.setItem('tsbj:ppv', String(lastPpv)); } catch (err) { /* ignore */ }
+      return v > 0;
+    };
+    if (t.dataset.k === 'raddquick') {
+      if (!(lastPpv > 0)) { refillOpen = true; renderStats(); const f = ui.querySelector('[data-k=rppv]'); if (f) f.focus(); return; }
+      addRefill(refillPts, lastPpv);
+      refillFlash = true; setTimeout(() => { refillFlash = false; if (tab === 'stats') renderStats(); }, 1500);
+      renderStats(); renderFooter(); return;
+    }
+    if (t.dataset.k === 'rsave') { if (!readRefillSettings()) { const f = ui.querySelector('[data-k=rppv]'); if (f) f.focus(); return; } renderStats(); return; }
     if (t.dataset.k === 'raddok') {
-      const pts = Number(ui.querySelector('[data-k=rpts]').value) || 0;
-      const ppv = Number(ui.querySelector('[data-k=rppv]').value) || 0;
+      if (!readRefillSettings()) { const f = ui.querySelector('[data-k=rppv]'); if (f) f.focus(); return; }
       const when = ui.querySelector('[data-k=rwhen]').value;
-      if (pts <= 0 || ppv <= 0) { const f = ui.querySelector(ppv <= 0 ? '[data-k=rppv]' : '[data-k=rpts]'); if (f) f.focus(); return; }
       const tt = when ? new Date(when).getTime() : Date.now();
-      refills.push({ id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Number.isFinite(tt) ? tt : Date.now(), pts, ppv, u: Date.now() });
-      lastPpv = ppv; try { localStorage.setItem('tsbj:ppv', String(ppv)); } catch (err) { /* ignore */ }
-      saveRefills(); renderStats(); renderFooter(); return;
+      addRefill(refillPts, lastPpv, Number.isFinite(tt) ? tt : Date.now());
+      renderStats(); renderFooter(); return;
     }
     if (t.dataset.k === 'rdel') {
       const x = refills.find((r) => r.id === t.dataset.id);
