@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Suite — Blackjack Advisor (PDA)
 // @namespace    torn-suite
-// @version      1.2.1.202611280958
+// @version      1.2.1.202611291235
 // @description  Basic-strategy advisor, odds, hand tracker, tap mode and GitHub-Gist sync for Torn blackjack. Built from the Torn Suite extension.
 // @match        https://www.torn.com/page.php?sid=blackjack*
 // @match        https://torn.com/page.php?sid=blackjack*
@@ -425,6 +425,7 @@
   const MODULE_KEY = 'blackjack-advisor';
   const DB_KEY = 'bj:hands';
   const SYNC_KEY = 'bj:sync';
+  const REFILL_KEY = 'bj:refills'; // casino token refills: {id, t, pts, ppv ($ per point), u (updated), del}
   const MAX_HANDS = 50000;
   const SD_PER_HAND = 1.15; // typical blackjack standard deviation per round, in base bets
 
@@ -469,8 +470,13 @@
 
   // ---------- storage ----------
   function load(cb) {
-    store.get([DB_KEY, SYNC_KEY], (r) => { hands = Array.isArray(r[DB_KEY]) ? r[DB_KEY] : []; sync = Object.assign({ token: '', gist: '', resetAt: 0, last: 0, err: '' }, r[SYNC_KEY] || {}); migrate(); cb && cb(); });
+    store.get([DB_KEY, SYNC_KEY, REFILL_KEY], (r) => { hands = Array.isArray(r[DB_KEY]) ? r[DB_KEY] : []; refills = Array.isArray(r[REFILL_KEY]) ? r[REFILL_KEY] : []; sync = Object.assign({ token: '', gist: '', resetAt: 0, last: 0, err: '' }, r[SYNC_KEY] || {}); migrate(); cb && cb(); });
   }
+  let refills = [];
+  const liveRefills = (from) => refills.filter((x) => !x.del && (!from || x.t >= from));
+  const refillCost = (x) => (x.pts || 0) * (x.ppv || 0);
+  function saveRefills() { store.set({ [REFILL_KEY]: refills }); queueSync(); }
+
   function save() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
@@ -1034,6 +1040,7 @@
     }
     return `<div class="evtop">
       <div><b class="${pos ? 'pos' : 'neg'}">EV ${pct(edge)}</b> per hand${perHand} · ±${swing || '–'}</div>
+      ${(() => { const rf = liveRefills(0); if (!rf.length || !n) return ''; const per = rf.reduce((a, x) => a + refillCost(x), 0) / n; const net = edge * bet - per; return `<div class="sub" style="margin:2px 0 0">refills ≈ -${short$(per).replace('-', '')}/hand → <b class="${net >= 0 ? 'pos' : 'neg'}">${net >= 0 ? '+' : '-'}${short$(Math.abs(net)).replace('-', '')}</b> per hand after refills</div>`; })()}
       ${tok ? `<div class="sub" style="margin:2px 0 4px">${tok}</div>` : ''}
       ${mini}
     </div>`;
@@ -1079,6 +1086,26 @@
   }
   const short$ = (x) => { const a = Math.abs(x); const sg = x < 0 ? '-' : ''; return a >= 1e9 ? sg + '$' + (a / 1e9).toFixed(a >= 1e10 ? 0 : 1) + 'b' : a >= 1e6 ? sg + '$' + (a / 1e6).toFixed(a >= 1e7 ? 0 : 1) + 'm' : a >= 1e3 ? sg + '$' + (a / 1e3).toFixed(0) + 'k' : sg + '$' + Math.round(a); };
 
+  // ---------- token refills ----------
+  let refillOpen = false;
+  let lastPpv = 0;
+  try { lastPpv = Number(localStorage.getItem('tsbj:ppv')) || 0; } catch (e) { /* ignore */ }
+  const rangeFrom = () => { const r = { all: 0, '24h': 864e5, '7d': 7 * 864e5, '30d': 30 * 864e5 }[statRange]; return r ? Date.now() - r : 0; };
+  function refillPanel() {
+    const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const list = liveRefills(0).slice().sort((a, b) => b.t - a.t);
+    return `<div class="gt">Casino token refills</div>
+      <div class="row" style="flex-wrap:wrap">
+        <label class="sub" style="margin:0">Points <input class="txt" data-k="rpts" type="number" min="1" value="30" style="width:60px;flex:none"></label>
+        <label class="sub" style="margin:0">$ per point <input class="txt" data-k="rppv" type="number" min="0" step="1000" value="${lastPpv || ''}" placeholder="e.g. 45000" style="width:100px;flex:none"></label>
+        <label class="sub" style="margin:0">When <input class="txt" data-k="rwhen" type="datetime-local" value="${now}" style="width:170px;flex:none"></label>
+        <button class="btn" data-k="raddok" style="font-weight:700">Add</button><button class="btn" data-k="refill">Close</button>
+      </div>
+      ${list.length ? `<div style="max-height:22vh;overflow:auto"><table class="st"><tr><th>When</th><th>Points</th><th>$/point</th><th>Cost</th><th></th></tr>
+        ${list.map((x) => `<tr><td class="dim">${fmtWhen(x.t)}</td><td>${x.pts}</td><td>${short$(x.ppv)}</td><td class="neg">-${short$(refillCost(x)).replace('-', '')}</td><td><button class="btn" data-k="rdel" data-id="${esc(x.id)}" title="Delete">×</button></td></tr>`).join('')}
+      </table></div>` : ''}`;
+  }
+
   function filtered() {
     const now = Date.now();
     const ranges = { all: 0, '24h': 864e5, '7d': 7 * 864e5, '30d': 30 * 864e5 };
@@ -1113,7 +1140,12 @@
         <div title="Largest fall from a peak to a later low, counting the bet on the table at the low (hand ${d.to}, ${short$(d.bet)} staked)"><b class="${d.dd > 0 ? 'neg' : ''}">${d.dd > 0 ? '-' : ''}${fmt$(d.dd).replace('-', '')}</b><span>max drawdown · ${d.tTo ? fmtWhen(d.tTo) : '–'} (from ${d.tFrom ? fmtWhen(d.tFrom) : 'start'})</span></div>
         <div><b>${short$(d.peakNow)}</b><span>best balance reached</span></div>
         <div><b class="${d.now > 0 ? 'neg' : 'pos'}">${d.now > 0 ? '-' + fmt$(d.now).replace('-', '') : 'at peak'}</b><span>now below best</span></div>`; })()}
+        ${(() => { const rf = liveRefills(rangeFrom()); const c = rf.reduce((a, x) => a + refillCost(x), 0); const pts = rf.reduce((a, x) => a + (x.pts || 0), 0); return `
+        <div><b class="${c > 0 ? 'neg' : ''}">${c > 0 ? '-' : ''}${fmt$(c).replace('-', '')}</b><span>token refills · ${rf.length} (${pts} pts)</span> <button class="btn" data-k="refill" title="Add a casino token refill" style="margin-top:3px;font-weight:700">+ refill</button></div>
+        <div><b class="${s.net - c >= 0 ? 'pos' : 'neg'}">${fmt$(s.net - c)}</b><span>result after refills</span></div>
+        <div><b>${s.n ? short$(c / s.n) : '–'}</b><span>refill cost per hand</span></div>`; })()}
       </div>
+      ${refillOpen ? refillPanel() : ''}
       ${statView === 'sync' ? '<div class="gt">Sync</div>' + syncPanel() + (hasExt ? importPanel() : '') : graphs(list, s)}
       <div class="seg">${seg('table', 'Hands')}${seg('recent', 'Last hands')}${seg('sync', 'Sync')}</div>
       <div class="row">
@@ -1324,7 +1356,11 @@
       for (const r of remotes) for (const h of r.hands || []) if (h.t >= resetAt) { const k = keyOf(h); const o = map.get(k); if (!o || (o.est && !h.est)) map.set(k, h); }
       for (const h of hands) if (h.t >= resetAt) { const k = keyOf(h); const o = map.get(k); if (!o || (o.est && !h.est)) map.set(k, h); }
       const merged = [...map.values()].sort((a, b) => a.t - b.t).slice(-MAX_HANDS);
-      const body = JSON.stringify({ v: 1, updated: Date.now(), resetAt, hands: merged });
+      const rmap = new Map();
+      for (const x of [].concat(...remotes.map((r) => r.refills || []), refills)) { const o = rmap.get(x.id); if (!o || (x.u || 0) > (o.u || 0)) rmap.set(x.id, x); }
+      refills = [...rmap.values()].sort((a, b) => a.t - b.t);
+      store.set({ [REFILL_KEY]: refills });
+      const body = JSON.stringify({ v: 1, updated: Date.now(), resetAt, hands: merged, refills });
       if (sync.gist) await gh('/gists/' + sync.gist, { method: 'PATCH', body: JSON.stringify({ files: { [GIST_FILE]: { content: body } } }) });
       else { const g = await gh('/gists', { method: 'POST', body: JSON.stringify({ description: 'Torn Suite blackjack stats', public: false, files: { [GIST_FILE]: { content: body } } }) }); sync.gist = g.id; }
       const keep = pendingRec;
@@ -1378,6 +1414,22 @@
       runSync(); setTimeout(renderStats, 50); return;
     }
     if (t.dataset.k === 'setup') { showSetup = true; renderStats(); return; }
+    if (t.dataset.k === 'refill') { refillOpen = !refillOpen; renderStats(); return; }
+    if (t.dataset.k === 'raddok') {
+      const pts = Number(ui.querySelector('[data-k=rpts]').value) || 0;
+      const ppv = Number(ui.querySelector('[data-k=rppv]').value) || 0;
+      const when = ui.querySelector('[data-k=rwhen]').value;
+      if (pts <= 0 || ppv <= 0) { const f = ui.querySelector(ppv <= 0 ? '[data-k=rppv]' : '[data-k=rpts]'); if (f) f.focus(); return; }
+      const tt = when ? new Date(when).getTime() : Date.now();
+      refills.push({ id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t: Number.isFinite(tt) ? tt : Date.now(), pts, ppv, u: Date.now() });
+      lastPpv = ppv; try { localStorage.setItem('tsbj:ppv', String(ppv)); } catch (err) { /* ignore */ }
+      saveRefills(); renderStats(); renderFooter(); return;
+    }
+    if (t.dataset.k === 'rdel') {
+      const x = refills.find((r) => r.id === t.dataset.id);
+      if (x) { x.del = 1; x.u = Date.now(); saveRefills(); renderStats(); renderFooter(); }
+      return;
+    }
     if (t.dataset.k === 'doimport') {
       const ta = ui.querySelector('[data-k=logtxt]');
       const r = importLog(ta ? ta.value : '');
@@ -1388,7 +1440,7 @@
     }
     if (t.dataset.k === 'unsync') { sync.token = ''; sync.gist = ''; sync.err = ''; sync.last = 0; showSetup = false; saveSync(); renderStats(); return; }
     if (t.dataset.k === 'reset') {
-      if (t.dataset.armed) { hands = []; pendingRec = null; sync.resetAt = Date.now(); saveSync(); save(); renderStats(); renderFooter(); }
+      if (t.dataset.armed) { refills.forEach((x) => { x.del = 1; x.u = Date.now(); }); saveRefills(); hands = []; pendingRec = null; sync.resetAt = Date.now(); saveSync(); save(); renderStats(); renderFooter(); }
       else { t.dataset.armed = '1'; t.textContent = 'Sure?'; setTimeout(() => { if (t.isConnected) { delete t.dataset.armed; t.textContent = 'Reset'; } }, 3000); }
       return;
     }
