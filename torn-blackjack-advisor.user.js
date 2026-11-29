@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Suite — Blackjack Advisor (PDA)
 // @namespace    torn-suite
-// @version      1.2.1.202611291348
+// @version      1.2.1.202611291404
 // @description  Basic-strategy advisor, odds, hand tracker, tap mode and GitHub-Gist sync for Torn blackjack. Built from the Torn Suite extension.
 // @match        https://www.torn.com/page.php?sid=blackjack*
 // @match        https://torn.com/page.php?sid=blackjack*
@@ -1155,7 +1155,7 @@
         <div><b class="${cls(dealt)}">${fmt$(dealt)}</b><span>expected from your starting hands + dealer card</span></div>
         <div><b>${short$(d.peakNow)}</b><span>best balance · hand ${d.peakNowAt || '–'} · ${d.peakNowT ? fmtWhen(d.peakNowT) : '–'}${d.now > 0 ? ` · now ${short$(-d.now)}` : ' · at peak'}</span></div>
         <div><b class="${cls(s.luck)}">${fmt$(s.luck)}</b><span>luck = starting hands <span class="${cls(s.cardLuck)}">${short$(s.cardLuck)}</span> + cards after the deal <span class="${cls(s.playLuck)}">${short$(s.playLuck)}</span></span></div>
-        <div><b class="${cls(played)}">${fmt$(played)}</b><span>expected after your moves${s.miss ? ` (${s.miss} differed from advice)` : ''}</span></div>
+        <div><b class="${cls(played)}">${fmt$(played)}</b><span>expected after your moves</span></div>
         <div><b class="${rc > 0 ? 'neg' : ''}">${rc > 0 ? '-' : ''}${fmt$(rc).replace('-', '')}</b><span>token refills · ${rf.length} (${pts} pts)</span> <div style="display:flex;gap:4px;margin-top:3px"><button class="btn" data-k="raddquick" title="Add a refill now: ${refillPts} pts × ${lastPpv ? short$(lastPpv) : '?'} per point" style="font-weight:700">+ refill${refillFlash ? ' ✓' : ''}</button><button class="btn" data-k="refill" title="Refill settings and list">⚙</button></div></div>
       </div>`; })()}
       ${refillOpen ? refillPanel() : ''}
