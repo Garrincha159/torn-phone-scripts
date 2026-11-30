@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Suite — Blackjack Advisor (PDA)
 // @namespace    torn-suite
-// @version      1.2.1.202611291404
+// @version      1.2.1.202611300738
 // @description  Basic-strategy advisor, odds, hand tracker, tap mode and GitHub-Gist sync for Torn blackjack. Built from the Torn Suite extension.
 // @match        https://www.torn.com/page.php?sid=blackjack*
 // @match        https://torn.com/page.php?sid=blackjack*
@@ -1159,8 +1159,8 @@
         <div><b class="${rc > 0 ? 'neg' : ''}">${rc > 0 ? '-' : ''}${fmt$(rc).replace('-', '')}</b><span>token refills · ${rf.length} (${pts} pts)</span> <div style="display:flex;gap:4px;margin-top:3px"><button class="btn" data-k="raddquick" title="Add a refill now: ${refillPts} pts × ${lastPpv ? short$(lastPpv) : '?'} per point" style="font-weight:700">+ refill${refillFlash ? ' ✓' : ''}</button><button class="btn" data-k="refill" title="Refill settings and list">⚙</button></div></div>
       </div>`; })()}
       ${refillOpen ? refillPanel() : ''}
-      ${statView === 'sync' ? '<div class="gt">Sync</div>' + syncPanel() + (hasExt ? importPanel() : '') : graphs(list, s)}
-      <div class="seg">${seg('table', 'Hands')}${seg('recent', 'Last hands')}${seg('sync', 'Sync')}</div>
+      ${statView === 'sync' ? '<div class="gt">Sync</div>' + syncPanel() + (hasExt ? importPanel() : '') : statView === 'dist' ? distChart(list) : graphs(list, s)}
+      <div class="seg">${seg('table', 'Hands')}${seg('recent', 'Last hands')}${seg('dist', 'Distribution')}${seg('sync', 'Sync')}</div>
       <div class="row">
         <select data-k="range">${opt('all', statRange, 'All time')}${opt('24h', statRange, 'Last 24h')}${opt('7d', statRange, 'Last 7 days')}${opt('30d', statRange, 'Last 30 days')}</select>
         ${statView === 'recent' ? `<select data-k="lastn">${[20, 50, 100, 200, 500].map((n) => opt(n, lastN, 'Last ' + n)).join('')}</select>` : ''}
@@ -1171,6 +1171,58 @@
       ${body}
       ${broken ? `<div class="sub">${broken} hand${broken === 1 ? '' : 's'} logged before the 11 Nov fix are ignored (their bet size wasn't recorded) — Reset clears them.</div>` : ''}`;
     wireGraphs(list);
+  }
+
+  // Starting-hand distribution: bars = how often you were dealt each hand, curve = expected count.
+  let handProbCache = null;
+  function handProbs() {
+    if (handProbCache) return handProbCache;
+    const P = [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4].map((x) => x / 13), out = {};
+    for (let a = 1; a <= 10; a++) for (let b = 1; b <= 10; b++) {
+      const va = a === 1 ? 11 : a, vb = b === 1 ? 11 : b;
+      let k;
+      if (va === vb) k = va === 11 ? 'A,A' : va + ',' + va;
+      else if (va === 11 || vb === 11) { const o = va === 11 ? vb : va; k = o === 10 ? 'BJ' : 'A,' + o; } else k = 'H' + (va + vb);
+      out[k] = (out[k] || 0) + P[a] * P[b];
+    }
+    return (handProbCache = out);
+  }
+  function distChart(list) {
+    const pr = handProbs(), n = list.length, cnt = {};
+    for (const h of list) if (h.k) cnt[h.k] = (cnt[h.k] || 0) + 1;
+    if (!n) return '<div class="help">No hands yet.</div>';
+    // most likely in the middle, then alternate right/left so it falls off like a bell
+    const keys = Object.keys(pr).sort((a, b) => pr[b] - pr[a] || a.localeCompare(b, 'en', { numeric: true }));
+    const arr = []; keys.forEach((k, i) => { if (i % 2) arr.unshift(k); else arr.push(k); });
+    const W = 440, H = 220, pl = 30, pr2 = 6, pt = 18, pb = 40, bw = (W - pl - pr2) / arr.length;
+    const exp = (k) => pr[k] * n;
+    const mx = Math.max(...arr.map((k) => Math.max(cnt[k] || 0, exp(k) + 2 * Math.sqrt(exp(k) * (1 - pr[k]))))) * 1.05;
+    const Y = (v) => pt + (1 - v / mx) * (H - pt - pb), cx = (i) => pl + bw * (i + 0.5);
+    const pts = arr.map((k, i) => [cx(i), Y(exp(k))]);
+    let curve = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
+      curve += ` C${(p1[0] + (p2[0] - p0[0]) / 6).toFixed(1)},${(p1[1] + (p2[1] - p0[1]) / 6).toFixed(1)} ${(p2[0] - (p3[0] - p1[0]) / 6).toFixed(1)},${(p2[1] - (p3[1] - p1[1]) / 6).toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+    }
+    const lab = (k) => (k[0] === 'H' ? k.slice(1) : k).replace(/10/g, 'T');
+    let chi = 0;
+    const bars = arr.map((k, i) => {
+      const c = cnt[k] || 0, e = exp(k), sd = Math.sqrt(e * (1 - pr[k])), z = sd ? (c - e) / sd : 0; chi += z * z;
+      const x = pl + bw * i + 1, y = Y(c), col = z >= 2 ? '#3fb950' : z <= -2 ? '#f85149' : G.actual;
+      return `<g><title>${k === 'BJ' ? 'Blackjack' : k[0] === 'H' ? 'hard ' + k.slice(1) : k}: dealt ${c}× · expected ${e.toFixed(1)} (${(pr[k] * 100).toFixed(2)}%) · ${z >= 0 ? '+' : ''}${z.toFixed(1)}σ</title>
+        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${(Y(0) - y).toFixed(1)}" fill="${col}" opacity=".85"/>
+        <text x="${cx(i).toFixed(1)}" y="${(y - 3).toFixed(1)}" text-anchor="middle" fill="${G.ink}" style="font-size:7px">${c}</text>
+        <text transform="translate(${cx(i).toFixed(1)},${(Y(0) + 6).toFixed(1)}) rotate(-60)" text-anchor="end" fill="${G.muted}" style="font-size:8px">${lab(k)}</text></g>`;
+    }).join('');
+    const yt = [0.25, 0.5, 0.75, 1].map((f) => Math.round(mx * f * 0.95)).map((v) => `<line x1="${pl}" x2="${W - pr2}" y1="${Y(v)}" y2="${Y(v)}" stroke="${G.grid}" stroke-dasharray="2 3"/><text x="${pl - 3}" y="${Y(v) + 3}" text-anchor="end" fill="${G.muted}">${v}</text>`).join('');
+    const df = arr.length - 1, zc = (chi - df) / Math.sqrt(2 * df);
+    return `<div class="gt">Starting hands dealt <span style="font-size:12px;font-weight:600;color:#8b949e">· ${n} hands · ${Math.abs(zc) < 2 ? 'normal deal' : zc > 0 ? 'unusual deal' : 'very even deal'} (χ² ${chi.toFixed(0)} / ${df})</span></div>
+      <div class="glegend"><span><i style="border-top:8px solid ${G.actual};height:0"></i>times dealt</span><span><i style="border-color:${G.expected}"></i>expected</span><span><i style="border-top:8px solid #3fb950;height:0"></i>/<i style="border-top:8px solid #f85149;height:0"></i> beyond ±2σ</span></div>
+      <div class="gwrap"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="How often each starting hand was dealt versus expected">
+        ${yt}${bars}
+        <line x1="${pl}" x2="${W - pr2}" y1="${Y(0)}" y2="${Y(0)}" stroke="${G.grid}"/>
+        <path d="${curve}" fill="none" stroke="${G.expected}" stroke-width="2"/>
+      </svg></div>`;
   }
 
   let lastN = 50;
