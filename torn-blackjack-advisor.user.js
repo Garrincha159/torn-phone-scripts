@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Suite — Blackjack Advisor (PDA)
 // @namespace    torn-suite
-// @version      1.2.1.202611300738
+// @version      1.2.1.202611300741
 // @description  Basic-strategy advisor, odds, hand tracker, tap mode and GitHub-Gist sync for Torn blackjack. Built from the Torn Suite extension.
 // @match        https://www.torn.com/page.php?sid=blackjack*
 // @match        https://torn.com/page.php?sid=blackjack*
@@ -1205,23 +1205,26 @@
       curve += ` C${(p1[0] + (p2[0] - p0[0]) / 6).toFixed(1)},${(p1[1] + (p2[1] - p0[1]) / 6).toFixed(1)} ${(p2[0] - (p3[0] - p1[0]) / 6).toFixed(1)},${(p2[1] - (p3[1] - p1[1]) / 6).toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
     }
     const lab = (k) => (k[0] === 'H' ? k.slice(1) : k).replace(/10/g, 'T');
-    let chi = 0;
+    let chi = 0; const info = [];
     const bars = arr.map((k, i) => {
       const c = cnt[k] || 0, e = exp(k), sd = Math.sqrt(e * (1 - pr[k])), z = sd ? (c - e) / sd : 0; chi += z * z;
+      info.push({ k, c, e, p: pr[k], z, sd, x: cx(i), y: Y(Math.max(c, e)) });
       const x = pl + bw * i + 1, y = Y(c), col = z >= 2 ? '#3fb950' : z <= -2 ? '#f85149' : G.actual;
-      return `<g><title>${k === 'BJ' ? 'Blackjack' : k[0] === 'H' ? 'hard ' + k.slice(1) : k}: dealt ${c}× · expected ${e.toFixed(1)} (${(pr[k] * 100).toFixed(2)}%) · ${z >= 0 ? '+' : ''}${z.toFixed(1)}σ</title>
-        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${(Y(0) - y).toFixed(1)}" fill="${col}" opacity=".85"/>
+      return `<g data-i="${i}"><rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${(Y(0) - y).toFixed(1)}" fill="${col}" opacity=".85"/>
         <text x="${cx(i).toFixed(1)}" y="${(y - 3).toFixed(1)}" text-anchor="middle" fill="${G.ink}" style="font-size:7px">${c}</text>
         <text transform="translate(${cx(i).toFixed(1)},${(Y(0) + 6).toFixed(1)}) rotate(-60)" text-anchor="end" fill="${G.muted}" style="font-size:8px">${lab(k)}</text></g>`;
     }).join('');
     const yt = [0.25, 0.5, 0.75, 1].map((f) => Math.round(mx * f * 0.95)).map((v) => `<line x1="${pl}" x2="${W - pr2}" y1="${Y(v)}" y2="${Y(v)}" stroke="${G.grid}" stroke-dasharray="2 3"/><text x="${pl - 3}" y="${Y(v) + 3}" text-anchor="end" fill="${G.muted}">${v}</text>`).join('');
+    distChart._geo = { info, W, pl, bw, Y };
     const df = arr.length - 1, zc = (chi - df) / Math.sqrt(2 * df);
     return `<div class="gt">Starting hands dealt <span style="font-size:12px;font-weight:600;color:#8b949e">· ${n} hands · ${Math.abs(zc) < 2 ? 'normal deal' : zc > 0 ? 'unusual deal' : 'very even deal'} (χ² ${chi.toFixed(0)} / ${df})</span></div>
       <div class="glegend"><span><i style="border-top:8px solid ${G.actual};height:0"></i>times dealt</span><span><i style="border-color:${G.expected}"></i>expected</span><span><i style="border-top:8px solid #3fb950;height:0"></i>/<i style="border-top:8px solid #f85149;height:0"></i> beyond ±2σ</span></div>
-      <div class="gwrap"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="How often each starting hand was dealt versus expected">
+      <div class="gwrap" data-gw="dist"><div class="gtip"></div><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="How often each starting hand was dealt versus expected">
         ${yt}${bars}
         <line x1="${pl}" x2="${W - pr2}" y1="${Y(0)}" y2="${Y(0)}" stroke="${G.grid}"/>
-        <path d="${curve}" fill="none" stroke="${G.expected}" stroke-width="2"/>
+        <path d="${curve}" fill="none" stroke="${G.expected}" stroke-width="2" pointer-events="none"/>
+        <circle data-dot r="4" fill="${G.expected}" stroke="#15171b" stroke-width="2" visibility="hidden" pointer-events="none"/>
+        <rect x="${pl}" y="0" width="${W - pl - pr2}" height="${H}" fill="transparent"/>
       </svg></div>`;
   }
 
@@ -1341,7 +1344,38 @@
       <div class="gwrap" data-gw="run">${run}<div class="gtip"></div></div>`;
   }
 
+  function wireDist() {
+    const wrap = ui.querySelector('[data-gw=dist]');
+    if (!wrap || !distChart._geo) return;
+    const svg = wrap.querySelector('svg'), tip = wrap.querySelector('.gtip'), dot = svg.querySelector('[data-dot]');
+    const { info, W, pl, bw, Y } = distChart._geo;
+    const name = (k) => (k === 'BJ' ? 'Blackjack' : k[0] === 'H' ? 'Hard ' + k.slice(1) : k);
+    let cur = -1;
+    const show = (e) => {
+      const r = svg.getBoundingClientRect();
+      const i = Math.max(0, Math.min(info.length - 1, Math.floor((((e.clientX - r.left) / r.width) * W - pl) / bw)));
+      const d = info[i];
+      if (i !== cur) {
+        if (cur >= 0) svg.querySelector(`[data-i="${cur}"] rect`).setAttribute('opacity', '.85');
+        svg.querySelector(`[data-i="${i}"] rect`).setAttribute('opacity', '1');
+        cur = i;
+      }
+      dot.setAttribute('cx', d.x); dot.setAttribute('cy', Y(d.e)); dot.setAttribute('visibility', 'visible');
+      const diff = d.c - d.e;
+      tip.innerHTML = `<b>${esc(name(d.k))}</b><br>You got: <b>${d.c}×</b> (${(d.c / Math.max(1, info.reduce((a, x) => a + x.c, 0)) * 100).toFixed(2)}%)<br>Expected: <b>${d.e.toFixed(1)}×</b> (${(d.p * 100).toFixed(2)}%)<br><span class="${diff >= 0 ? 'pos' : 'neg'}">${diff >= 0 ? '+' : ''}${diff.toFixed(1)} · ${d.z >= 0 ? '+' : ''}${d.z.toFixed(1)}σ</span>`;
+      tip.style.display = 'block';
+      const px = (d.x / W) * r.width, tw = tip.offsetWidth;
+      const left = px + 12 + tw <= r.width ? px + 12 : px - 12 - tw;
+      tip.style.left = Math.max(0, Math.min(r.width - tw, left)) + 'px'; tip.style.top = '4px';
+    };
+    const hide = () => { tip.style.display = 'none'; dot.setAttribute('visibility', 'hidden'); if (cur >= 0) svg.querySelector(`[data-i="${cur}"] rect`).setAttribute('opacity', '.85'); cur = -1; };
+    svg.addEventListener('pointermove', show);
+    svg.addEventListener('pointerdown', show);
+    svg.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') hide(); });
+  }
+
   function wireGraphs() {
+    wireDist();
     const wrap = ui.querySelector('[data-gw=run]');
     if (!wrap) return;
     const svg = wrap.querySelector('svg'), tip = wrap.querySelector('.gtip'), cross = svg.querySelector('[data-x]');
