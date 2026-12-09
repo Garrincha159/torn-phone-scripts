@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Torn OutcomeDB Mobile
 // @namespace   torn-suite/david
-// @version     2.1.0.202612091456
+// @version     2.1.0.202612091503
 // @description Records every crime attempt (cracking, forgery, arson, disposal) on the phone and exports/imports the log so it can be managed in the Torn Suite DB viewer on the MacBook.
 // @match       https://www.torn.com/page.php?sid=crimes*
 // @match       https://www.torn.com/loader.php?sid=crimes*
@@ -94,7 +94,8 @@
   const arsonNerveOf = (cid) => (meta.arsonNerve[cid] != null ? meta.arsonNerve[cid] : ARSON_NERVE_FALLBACK[cid] != null ? ARSON_NERVE_FALLBACK[cid] : null);
   meta.arsonNerve = meta.arsonNerve || {};     // arson action crimeID -> nerve cost (from the job list)
   meta.forgeryNerve = meta.forgeryNerve || {};   // forgery step crimeID -> nerve cost
-  meta.disposal = meta.disposal || {};         // method crimeID -> { job, method, nerve } (each crimeID = one job type + method)
+  meta.disposal = meta.disposal || {};  // method crimeID -> { job, method, nerve } (each crimeID = one job type + method)
+  meta.arsonObjectives = meta.arsonObjectives || {}; // scenario -> { list:[{type,title,value}], motives:[] }
   let metaDirty = false;
   let metaTimer = 0;
   function setMeta(bucket, key, val) {
@@ -143,31 +144,27 @@
   //   target.icons: A* = motive, B* = request (B1 planted evidence, value =
   //   item id; B3 accidental cause), C* = damage objective: C1 insurance
   //   claim, C2 total destruction, C3 "Less than X% damage", C4 "More than X%".
+  // A job can carry several objectives: keep every B*/C* icon as-is.
   function arsonObjectives(t) {
-    const out = { motive: '', requests: [], damage: null };
+    const out = { motive: '', list: [] };
     for (const ic of (t && t.icons) || []) {
       if (!ic || !ic.type) continue;
-      const kind = ic.type[0];
-      if (kind === 'A') out.motive = ic.title || '';
-      else if (kind === 'B') out.requests.push({ type: ic.type, title: ic.title || '', value: ic.value != null ? ic.value : null });
-      else if (kind === 'C') {
-        let rule = 'other';
-        if (ic.type === 'C2' || /total destruction/i.test(ic.title || '')) rule = 'total';
-        else if (/less than/i.test(ic.title || '')) rule = 'max';
-        else if (/more than/i.test(ic.title || '')) rule = 'min';
-        else if (/insurance/i.test(ic.title || '')) rule = 'insurance';
-        const m = /(\d+(?:\.\d+)?)\s*%/.exec(ic.title || '');
-        out.damage = { type: ic.type, title: ic.title || '', rule, value: ic.value != null ? Number(ic.value) : (m ? Number(m[1]) : null) };
-      }
+      if (ic.type[0] === 'A') out.motive = ic.title || '';
+      else if (ic.type[0] === 'B' || ic.type[0] === 'C') out.list.push({ type: ic.type, title: ic.title || '', value: ic.value != null ? ic.value : null });
     }
     return out;
   }
-  function damageObjectiveMet(obj, damage) {
-    if (!obj || damage == null) return null;
-    if (obj.rule === 'total') return damage >= 99.5;
-    if (obj.rule === 'max' && obj.value != null) return damage < obj.value;
-    if (obj.rule === 'min' && obj.value != null) return damage > obj.value;
-    return null; // insurance claim / unknown: judged by Torn at Collect
+  // Every objective ever seen per scenario (job type), kept in ts-odb-meta.
+  function rememberScenarioObjectives(scenario, objectives) {
+    if (!scenario || !objectives || !objectives.list.length) return;
+    const cur = (meta.arsonObjectives && meta.arsonObjectives[scenario]) || { list: [], motives: [] };
+    const list = cur.list.slice();
+    for (const o of objectives.list) {
+      if (!list.some((x) => x.type === o.type && x.title === o.title && String(x.value) === String(o.value))) list.push(o);
+    }
+    const motives = cur.motives.slice();
+    if (objectives.motive && !motives.includes(objectives.motive)) motives.push(objectives.motive);
+    setMeta('arsonObjectives', scenario, { list, motives });
   }
   function arsonStateOf(t) {
     if (!t) return null;
@@ -182,7 +179,6 @@
       firefighters: fl ? !!(fl.firefightersIncoming || fl.firefightersInProgress) : null,
       stopped: fl ? !!fl.stopped : null,
       objectives,
-      damageMet: damageObjectiveMet(objectives.damage, damage),
     };
   }
   function burnOf(t) {
@@ -265,8 +261,6 @@
         items: Object.values(items), cost, payout, profit: payout - cost,
         burn: c.burn ? c.burn.value : lastBurn, attempts: job.tries.length, failures, failedSteps,
         objectives: job.objectives || null,
-        damageMet: job.objectives ? damageObjectiveMet(job.objectives.damage, c.burn ? c.burn.value : lastBurn) : null,
-        evidencePlanted: job.tries.filter((t) => /plant evidence/i.test(t.step || '') && /^success$/i.test(t.result)).map((t) => t.item),
         collectResult: String(result || ''),
       };
       delete jobs[c.chain];
@@ -299,12 +293,9 @@
             }
           }
         }
-        // Tell Arsonist's Ledger (isolated world) each job's burn % vs its objective.
-        const jobs = cbt.targets.filter((t) => t && t.story && !Array.isArray(t.password)).map((t) => {
-          const st = arsonStateOf(t);
-          return { subID: String(t.subID), scenario: t.story || '', building: t.title || '', damage: st && st.damage, objectives: st && st.objectives, damageMet: st && st.damageMet };
-        });
-        if (jobs.length) { try { window.postMessage({ __tsOdb: 'arsonState', jobs }, location.origin); } catch (_) {} }
+        for (const t of cbt.targets) {
+          if (t && t.story && !Array.isArray(t.password)) rememberScenarioObjectives(t.story, arsonObjectives(t));
+        }
       }
       if (Array.isArray(cbt.objects)) {
         for (const o of cbt.objects) {
