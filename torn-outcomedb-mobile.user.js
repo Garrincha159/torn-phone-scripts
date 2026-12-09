@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Torn OutcomeDB Mobile
 // @namespace   torn-suite/david
-// @version     2.1.0.202612090921
+// @version     2.1.0.202612091239
 // @description Records every crime attempt (cracking, forgery, arson, disposal) on the phone and exports/imports the log so it can be managed in the Torn Suite DB viewer on the MacBook.
 // @match       https://www.torn.com/page.php?sid=crimes*
 // @match       https://www.torn.com/loader.php?sid=crimes*
@@ -88,6 +88,12 @@
   meta.forgery = meta.forgery || {};        // parentCrimeID -> { title, steps[] }
   meta.forgeryStep = meta.forgeryStep || {}; // step crimeID -> step title (as Torn shows it on the project)
   meta.arsonActions = meta.arsonActions || {}; // crimeID -> action title
+  // Arson nerve per action (user, 2026-12-09): Inquire 0, Make Entry 3, every
+  // intermediate step 5, Collect 2. Used until the job list teaches the real cost.
+  const ARSON_NERVE_FALLBACK = { '328': 0, '329': 3, '330': 5, '331': 5, '332': 5, '333': 5, '334': 5, '335': 2 };
+  const arsonNerveOf = (cid) => (meta.arsonNerve[cid] != null ? meta.arsonNerve[cid] : ARSON_NERVE_FALLBACK[cid] != null ? ARSON_NERVE_FALLBACK[cid] : null);
+  meta.arsonNerve = meta.arsonNerve || {};     // arson action crimeID -> nerve cost (from the job list)
+  meta.forgeryNerve = meta.forgeryNerve || {};   // forgery step crimeID -> nerve cost
   meta.disposal = meta.disposal || {};         // method crimeID -> { job, method, nerve } (each crimeID = one job type + method)
   let metaDirty = false;
   let metaTimer = 0;
@@ -233,6 +239,7 @@
             if (ctx.arsonTarget) ctx.arsonTarget.set(String(t.subID), compactTarget(t));
             for (const a of t.availableActions || []) {
               if (a && a.crimeID && a.title) setMeta('arsonActions', String(a.crimeID), String(a.title));
+              if (a && a.crimeID && typeof a.nerve === 'number') setMeta('arsonNerve', String(a.crimeID), a.nerve);
             }
           }
         }
@@ -260,6 +267,7 @@
             project: pr.projectTitle || '', step, nerve: pr.nerve,
           });
           if (pr.crimeID && pr.title) setMeta('forgeryStep', String(pr.crimeID), String(pr.title));
+          if (pr.crimeID && typeof pr.nerve === 'number') setMeta('forgeryNerve', String(pr.crimeID), pr.nerve);
         }
       }
     } catch (e) { log('crimesList ingest failed', e); }
@@ -420,6 +428,7 @@
       return Object.assign(base, {
         kind: 'arson', group: scenario, sub: building, step: action.replace(/\?$/, ''),
         final: /^collect/i.test(action) || rw.money > 0, item: value2 || '',
+        nerve: arsonNerveOf(crimeID),
       }, value2 ? (() => {
         const p = arsonPriceOf(value2);
         return { itemName: p.name, itemPrice: p.price, itemTool: p.tool, pricesAt: p.pricesAt };
@@ -607,6 +616,7 @@
       return Object.assign(base, {
         kind: 'arson', group: scenario, sub: building, step: action.replace(/\?$/, ''),
         final: /^collect/i.test(action) || rw.money > 0, item: params.get('value2') || '',
+        nerve: prev.nerve != null ? prev.nerve : arsonNerveOf(crimeID),
       });
     }
     return null;
