@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Torn Arsonist's Ledger David
 // @namespace   https://greasyfork.org/en/users/942572-yukio-mizsima/david
-// @version     2.1.0.202612090921
+// @version     2.1.0.202612091456
 // @description Arson profit-per-nerve calculator - phone build of the Torn Suite ledger: your recipes, suggestions, recipe form, observed payouts, item countdown, sync
 // @icon        https://www.google.com/s2/favicons?sz=64&domain=torn.com
 // @author      Yukio [906148], patched for David
@@ -4621,7 +4621,7 @@
       const scen = card.querySelector('[class*="scenario___"]');
       if (!scen) return;
       const c = scen.cloneNode(true);
-      c.querySelectorAll(".pyro-inline-recipe, .pyro-recipe-chip, .pyro-recipe-edit, .pyro-used-reset").forEach((n) => n.remove());
+      c.querySelectorAll(".pyro-inline-recipe, .pyro-recipe-chip, .pyro-recipe-edit, .pyro-used-reset, .pyro-obj").forEach((n) => n.remove());
       const title = (c.textContent || "").replace(/\s+/g, " ").trim();
       if (title) lastArsonCard = { title, at: Date.now() };
     } catch {
@@ -6274,7 +6274,7 @@ Click to switch or keep yours.`;
   function cleanCardText(node) {
     if (!node) return "";
     const c = node.cloneNode(true);
-    c.querySelectorAll(".pyro-inline-summary, .pyro-inline-recipe, .pyro-recipe-chip, .pyro-recipe-edit, .pyro-used-reset").forEach((n) => n.remove());
+    c.querySelectorAll(".pyro-inline-summary, .pyro-inline-recipe, .pyro-recipe-chip, .pyro-recipe-edit, .pyro-used-reset, .pyro-obj").forEach((n) => n.remove());
     return (c.textContent || "").replace(/\s+/g, " ").trim();
   }
   function sectionJobKey(section) {
@@ -6421,11 +6421,80 @@ Used on this job: ${usedSummary(u.used)}${recipeSpan.title ? "\n" + recipeSpan.t
     } catch {
     }
   }
+  // --- Live objective check (burn % vs the job's damage target) ---------------
+  // OutcomeDB posts each crimesList poll as {__tsOdb:"arsonState", jobs:[...]}.
+  var jobStates = /* @__PURE__ */ new Map();
+  function objectiveBadgeText(st, key) {
+    const o = st && st.objectives;
+    if (!o) return null;
+    const parts = [];
+    let met = st.damageMet;
+    if (o.damage) {
+      const d = o.damage;
+      const goal = d.rule === "total" ? "100%" : d.rule === "max" ? `<${d.value}%` : d.rule === "min" ? `>${d.value}%` : d.rule === "insurance" ? "insurance" : d.title;
+      parts.push(st.damage != null ? `${goal} \xB7 ${Math.round(st.damage)}%` : goal);
+    }
+    for (const r of o.requests || []) {
+      if (/evidence/i.test(r.title) && r.value != null) {
+        const res = tornIdToResource.get(Number(r.value));
+        const name = res && CATALOG[res] ? CATALOG[res].name : `item ${r.value}`;
+        const u = key ? jobUsage[key] : null;
+        const planted = !!(u && u.used && u.used.evidence && res && u.used.evidence[res]);
+        parts.push(`evidence: ${name}${planted ? " \u2713" : ""}`);
+      } else if (r.title) parts.push(r.title.replace(/ requested$/i, ""));
+    }
+    if (!parts.length) return null;
+    return { text: parts.join(" \xB7 "), met, title: [o.damage && o.damage.title, ...(o.requests || []).map((r) => r.title), o.motive && `Motive: ${o.motive}`].filter(Boolean).join("\n") };
+  }
+  function applyObjective(section) {
+    const key = sectionJobKey(section);
+    const st = key ? jobStates.get(key) : null;
+    let badge = section.querySelector(".pyro-obj");
+    const info = objectiveBadgeText(st, key);
+    const scen = section.querySelector(SEL.SCENARIO);
+    if (!info || !scen) {
+      badge?.remove();
+      return;
+    }
+    if (!badge) badge = el("span", "pyro-obj");
+    badge.textContent = info.met === true ? `\u2713 ${info.text}` : info.met === false ? `\u2717 ${info.text}` : info.text;
+    badge.className = `pyro-obj${info.met === true ? " is-met" : info.met === false ? " is-miss" : ""}`;
+    badge.title = info.title + (info.met === false ? "\nNot met yet \u2014 collecting now would fail the objective." : "");
+    const anchor = section.querySelector(".pyro-used-reset") || section.querySelector(".pyro-inline-recipe");
+    if (anchor && anchor.parentElement === scen) {
+      if (anchor.nextSibling !== badge) anchor.after(badge);
+    } else if (badge.parentElement !== scen) scen.appendChild(badge);
+  }
+  function handleArsonState(jobs) {
+    const changed = [];
+    for (const j of jobs || []) {
+      const key = jobKey(j.scenario, j.building);
+      const prev = jobStates.get(key);
+      const body = JSON.stringify(j);
+      if (prev && prev.__body === body) continue;
+      j.__body = body;
+      jobStates.set(key, j);
+      changed.push(key);
+    }
+    if (!changed.length) return;
+    getRoot().querySelectorAll(SEL.CARD).forEach((section) => {
+      if (changed.includes(sectionJobKey(section))) applyObjective(section);
+    });
+  }
   function installJobUsageListener() {
     loadJobUsage();
     window.addEventListener("message", (e) => {
       const d = e.data;
-      if (!d || d.__tsOdb !== "saved") return;
+      if (!d) return;
+      if (d.__tsOdb === "arsonState") {
+        try {
+          handleArsonState(d.jobs);
+        } catch (err) {
+          console.warn("[Arsonist's Ledger] objective check failed", err);
+        }
+        return;
+      }
+      if (d.__tsOdb !== "saved") return;
       try {
         handleOutcomeSaved(d.record);
       } catch (err) {
@@ -6443,6 +6512,9 @@ Used on this job: ${usedSummary(u.used)}${recipeSpan.title ? "\n" + recipeSpan.t
     color: inherit; opacity: 0.6; font-size: 10px; line-height: 1.4; cursor: pointer; vertical-align: middle; white-space: nowrap;
 }
 .pyro-used-reset:hover { opacity: 1; }
+.pyro-obj { margin-left: 6px; font-size: 10px; font-weight: 700; white-space: nowrap; vertical-align: middle; opacity: 0.85; }
+.pyro-obj.is-met { color: #3c9; }
+.pyro-obj.is-miss { color: #f66; }
 `;
     document.head.appendChild(style);
   }
@@ -6460,6 +6532,7 @@ Used on this job: ${usedSummary(u.used)}${recipeSpan.title ? "\n" + recipeSpan.t
     ensureInlineSummary(section, ranked);
     ensureRecipeChip(section, ranked);
     applyJobUsage(section, ranked);
+    applyObjective(section);
     ensureEditButton(section);
     const fireMeter = section.querySelector(SEL.FIRE_METER);
     const crimeImage = section.querySelector(SEL.CRIME_IMAGE);
@@ -6562,7 +6635,7 @@ Used on this job: ${usedSummary(u.used)}${recipeSpan.title ? "\n" + recipeSpan.t
       section.dataset.pyroScanned = "true";
       const scenarioEl = section.querySelector('[class*="scenario___"]');
       const scenarioNameEl = scenarioEl?.cloneNode(true);
-      scenarioNameEl?.querySelectorAll(".pyro-inline-recipe, .pyro-recipe-chip, .pyro-recipe-edit, .pyro-used-reset").forEach((node) => node.remove());
+      scenarioNameEl?.querySelectorAll(".pyro-inline-recipe, .pyro-recipe-chip, .pyro-recipe-edit, .pyro-used-reset, .pyro-obj").forEach((node) => node.remove());
       const rawName = scenarioNameEl?.textContent?.trim() ?? "";
       if (!rawName) return;
       section.dataset.pyroName = rawName;

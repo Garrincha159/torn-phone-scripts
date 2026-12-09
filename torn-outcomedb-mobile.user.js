@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Torn OutcomeDB Mobile
 // @namespace   torn-suite/david
-// @version     2.1.0.202612091239
+// @version     2.1.0.202612091456
 // @description Records every crime attempt (cracking, forgery, arson, disposal) on the phone and exports/imports the log so it can be managed in the Torn Suite DB viewer on the MacBook.
 // @match       https://www.torn.com/page.php?sid=crimes*
 // @match       https://www.torn.com/loader.php?sid=crimes*
@@ -36,7 +36,7 @@
   function cardText(el) {
     if (!el) return '';
     const c = el.cloneNode(true);
-    c.querySelectorAll('.pyro-inline-recipe, .pyro-recipe-chip, .pyro-recipe-edit, .pyro-inline-summary, .pyro-used-reset').forEach(n => n.remove());
+    c.querySelectorAll('.pyro-inline-recipe, .pyro-recipe-chip, .pyro-recipe-edit, .pyro-inline-summary, .pyro-used-reset, .pyro-obj').forEach(n => n.remove());
     return (c.textContent || '').replace(/\s+/g, ' ').trim();
   }
   function rememberArsonCard(e) {
@@ -76,7 +76,7 @@
   // records that predate this enrichment.
   // ---------------------------------------------------------------------
   const META_KEY = 'ts-odb-meta';
-  const ARSON_ACTION_FALLBACK = { '328': 'Inquire', '329': 'Make Entry', '331': 'Place Combustible', '332': 'Ignite Fire', '333': 'Stoke Fire', '334': 'Dampen Fire', '335': 'Collect' }; // Torn's own names (seen 2026-11-13)
+  const ARSON_ACTION_FALLBACK = { '328': 'Inquire', '329': 'Make Entry', '330': 'Plant Evidence', '331': 'Place Combustible', '332': 'Ignite Fire', '333': 'Stoke Fire', '334': 'Dampen Fire', '335': 'Collect' }; // Torn's own names (seen 2026-11-13)
   const ctx = {
     crack: new Map(),     // target ID -> { type, service, len, nerve, isCracked }
     forge: new Map(),     // project subID -> { crimeID, parent, title, project, step }
@@ -130,14 +130,65 @@
       if (v == null || typeof v === 'number' || typeof v === 'boolean') out[k] = v;
       else if (typeof v === 'string') out[k] = v.length > 300 ? v.slice(0, 300) + '\u2026' : v;
       else if (k === 'availableActions' && Array.isArray(v)) out[k] = v.map(a => a && a.crimeID).filter(Boolean);
+      else if (k === 'flamesPrefetch' && Array.isArray(v)) out[k] = v.length ? [v[v.length - 1]] : [];
       else {
         try { const s = JSON.stringify(v); if (s.length <= 600) out[k] = v; } catch (_) {}
       }
     }
     return out;
   }
+  // Arson job state from crimesList targets (verified live 2026-12-09):
+  //   target.damage = burn % shown on the card; flamesPrefetch[last].damage =
+  //   precise %, plus per-area peaks, firefighters, stopped.
+  //   target.icons: A* = motive, B* = request (B1 planted evidence, value =
+  //   item id; B3 accidental cause), C* = damage objective: C1 insurance
+  //   claim, C2 total destruction, C3 "Less than X% damage", C4 "More than X%".
+  function arsonObjectives(t) {
+    const out = { motive: '', requests: [], damage: null };
+    for (const ic of (t && t.icons) || []) {
+      if (!ic || !ic.type) continue;
+      const kind = ic.type[0];
+      if (kind === 'A') out.motive = ic.title || '';
+      else if (kind === 'B') out.requests.push({ type: ic.type, title: ic.title || '', value: ic.value != null ? ic.value : null });
+      else if (kind === 'C') {
+        let rule = 'other';
+        if (ic.type === 'C2' || /total destruction/i.test(ic.title || '')) rule = 'total';
+        else if (/less than/i.test(ic.title || '')) rule = 'max';
+        else if (/more than/i.test(ic.title || '')) rule = 'min';
+        else if (/insurance/i.test(ic.title || '')) rule = 'insurance';
+        const m = /(\d+(?:\.\d+)?)\s*%/.exec(ic.title || '');
+        out.damage = { type: ic.type, title: ic.title || '', rule, value: ic.value != null ? Number(ic.value) : (m ? Number(m[1]) : null) };
+      }
+    }
+    return out;
+  }
+  function damageObjectiveMet(obj, damage) {
+    if (!obj || damage == null) return null;
+    if (obj.rule === 'total') return damage >= 99.5;
+    if (obj.rule === 'max' && obj.value != null) return damage < obj.value;
+    if (obj.rule === 'min' && obj.value != null) return damage > obj.value;
+    return null; // insurance claim / unknown: judged by Torn at Collect
+  }
+  function arsonStateOf(t) {
+    if (!t) return null;
+    const fl = Array.isArray(t.flamesPrefetch) && t.flamesPrefetch.length ? t.flamesPrefetch[t.flamesPrefetch.length - 1] : null;
+    const damage = fl && typeof fl.damage === 'number' ? fl.damage : (typeof t.damage === 'number' ? t.damage : null);
+    const objectives = arsonObjectives(t);
+    return {
+      damage: damage == null ? null : Math.round(damage * 100) / 100,
+      areas: t.areasAmount != null ? t.areasAmount : null,
+      peaks: fl && Array.isArray(fl.areas) ? fl.areas.map((a) => a && a.peak) : null,
+      intensity: fl ? fl.averageIntensity || null : null,
+      firefighters: fl ? !!(fl.firefightersIncoming || fl.firefightersInProgress) : null,
+      stopped: fl ? !!fl.stopped : null,
+      objectives,
+      damageMet: damageObjectiveMet(objectives.damage, damage),
+    };
+  }
   function burnOf(t) {
     if (!t) return null;
+    const st = arsonStateOf(t);
+    if (st && st.damage != null) return { value: st.damage, key: 'damage' };
     const seen = [];
     (function walk(obj, path, depth) {
       if (!obj || typeof obj !== 'object' || depth > 2) return;
@@ -176,6 +227,7 @@
     const job = jobs[c.chain] || (jobs[c.chain] = { scenario: c.group || '', building: c.sub || '', startedAt: now(), tries: [] });
     if (c.group) job.scenario = c.group;
     if (c.sub) job.building = c.sub;
+    if (c.state && c.state.objectives) job.objectives = c.state.objectives;
     const ok = /^success$|^inquired$/i.test(String(result || ''));
     const story = Array.isArray(outcome && outcome.story) ? outcome.story.join(' ') : String((outcome && outcome.story) || '');
     job.tries.push({
@@ -212,6 +264,10 @@
         chain: c.chain, scenario: job.scenario, building: job.building, startedAt: job.startedAt, finishedAt: now(),
         items: Object.values(items), cost, payout, profit: payout - cost,
         burn: c.burn ? c.burn.value : lastBurn, attempts: job.tries.length, failures, failedSteps,
+        objectives: job.objectives || null,
+        damageMet: job.objectives ? damageObjectiveMet(job.objectives.damage, c.burn ? c.burn.value : lastBurn) : null,
+        evidencePlanted: job.tries.filter((t) => /plant evidence/i.test(t.step || '') && /^success$/i.test(t.result)).map((t) => t.item),
+        collectResult: String(result || ''),
       };
       delete jobs[c.chain];
     }
@@ -243,6 +299,12 @@
             }
           }
         }
+        // Tell Arsonist's Ledger (isolated world) each job's burn % vs its objective.
+        const jobs = cbt.targets.filter((t) => t && t.story && !Array.isArray(t.password)).map((t) => {
+          const st = arsonStateOf(t);
+          return { subID: String(t.subID), scenario: t.story || '', building: t.title || '', damage: st && st.damage, objectives: st && st.objectives, damageMet: st && st.damageMet };
+        });
+        if (jobs.length) { try { window.postMessage({ __tsOdb: 'arsonState', jobs }, location.origin); } catch (_) {} }
       }
       if (Array.isArray(cbt.objects)) {
         for (const o of cbt.objects) {
@@ -435,6 +497,7 @@
       })() : {}, {
         target: targetAfter || targetBefore || undefined,
         burn: burnOf(targetAfter) || burnOf(targetBefore) || undefined,
+        state: arsonStateOf(targetAfter || targetBefore) || undefined,
       });
     }
 
@@ -793,7 +856,7 @@
   // Download/clear it from Arsonist's Ledger \u2192 Recipes \u2192 Arson recorder.
   // ---------------------------------------------------------------------
   const RECORDER_DB = 'ArsonRecorder';
-  const RECORDER_MAX = 250;
+  const RECORDER_MAX = 400;
   const RECORDER_MAX_CHARS = 250000;
   let recorderDb = null;
   function recorderOn() {
@@ -828,8 +891,23 @@
     const cbt = crimesByType(json);
     return !!(cbt && Array.isArray(cbt.targets) && cbt.targets.some((t) => t && (t.story || Array.isArray(t.availableActions)) && !Array.isArray(t.password)));
   }
+  let lastListHash = '';
+  let lastListAt = 0;
   async function recordArsonRaw(text, json, url) {
     if (!recorderOn() || !isArsonResponse(json, url)) return;
+    const stepName = urlParams(url).get('step') || '';
+    if (stepName === 'crimesList') {
+      // Torn polls crimesList every ~5 s; keep it only when the jobs changed.
+      // Record when jobs, actions or burn % change (otherwise at most every 10 min).
+      let h = '';
+      try {
+        const c = crimesByType(json);
+        h = hashString(JSON.stringify((c && c.targets || []).map((t) => [t.subID, t.damage, (t.availableActions || []).map((a) => a.crimeID), t.selectedItems, t.icons])));
+      } catch (_) { h = hashString(text); }
+      if (h === lastListHash && now() - lastListAt < 600000) return;
+      lastListHash = h;
+      lastListAt = now();
+    }
     try {
       const db = await openRecorder();
       const cleanUrl = String(url || '').replace(/([?&](rfcv|token|key)=)[^&]*/gi, '$1\u2026');
