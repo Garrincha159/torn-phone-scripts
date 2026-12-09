@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Torn OutcomeDB Mobile
 // @namespace   torn-suite/david
-// @version     2.1.0.202611152353
+// @version     2.1.0.202612090921
 // @description Records every crime attempt (cracking, forgery, arson, disposal) on the phone and exports/imports the log so it can be managed in the Torn Suite DB viewer on the MacBook.
 // @match       https://www.torn.com/page.php?sid=crimes*
 // @match       https://www.torn.com/loader.php?sid=crimes*
@@ -36,7 +36,7 @@
   function cardText(el) {
     if (!el) return '';
     const c = el.cloneNode(true);
-    c.querySelectorAll('.pyro-inline-recipe, .pyro-recipe-chip, .pyro-recipe-edit, .pyro-inline-summary').forEach(n => n.remove());
+    c.querySelectorAll('.pyro-inline-recipe, .pyro-recipe-chip, .pyro-recipe-edit, .pyro-inline-summary, .pyro-used-reset').forEach(n => n.remove());
     return (c.textContent || '').replace(/\s+/g, ' ').trim();
   }
   function rememberArsonCard(e) {
@@ -104,6 +104,113 @@
     }, 1500);
   }
 
+  // ---------------------------------------------------------------------
+  // Arson per-try detail (2026-12-09): every arson attempt stores the item
+  // used, its unit price AT THAT MOMENT (published by Arsonist's Ledger into
+  // localStorage 'ts-arson-prices'), a snapshot of the job's target state and
+  // the burn % if Torn sends one. A running per-job ledger (localStorage
+  // 'ts-odb-arson-jobs', keyed by job subID) collects every attempt; the
+  // Collect record gets crime.job = { items, cost, payout, profit, burn,
+  // attempts, failures, failedSteps } so each finished try is one row.
+  // ---------------------------------------------------------------------
+  const ARSON_PRICES_KEY = 'ts-arson-prices';
+  const ARSON_JOBS_KEY = 'ts-odb-arson-jobs';
+  const ARSON_JOB_TTL_MS = 7 * 24 * 3600 * 1000;
+  const BURN_KEY_RE = /burn|damage|destr|progress|percent|fire|intensity|meter/i;
+  ctx.arsonTarget = new Map(); // job subID -> compact target snapshot
+  function compactTarget(t) {
+    const out = {};
+    for (const [k, v] of Object.entries(t || {})) {
+      if (v == null || typeof v === 'number' || typeof v === 'boolean') out[k] = v;
+      else if (typeof v === 'string') out[k] = v.length > 300 ? v.slice(0, 300) + '\u2026' : v;
+      else if (k === 'availableActions' && Array.isArray(v)) out[k] = v.map(a => a && a.crimeID).filter(Boolean);
+      else {
+        try { const s = JSON.stringify(v); if (s.length <= 600) out[k] = v; } catch (_) {}
+      }
+    }
+    return out;
+  }
+  function burnOf(t) {
+    if (!t) return null;
+    const seen = [];
+    (function walk(obj, path, depth) {
+      if (!obj || typeof obj !== 'object' || depth > 2) return;
+      for (const [k, v] of Object.entries(obj)) {
+        const p = path ? path + '.' + k : k;
+        if (typeof v === 'number' && BURN_KEY_RE.test(p)) seen.push({ key: p, value: v });
+        else if (v && typeof v === 'object' && !Array.isArray(v)) walk(v, p, depth + 1);
+      }
+    })(t, '', 0);
+    if (!seen.length) return null;
+    const pct = seen.find(s => /percent|burn|destr|damage/i.test(s.key)) || seen[0];
+    return { value: pct.value, key: pct.key, all: seen.slice(0, 6) };
+  }
+  function arsonPriceOf(itemId) {
+    try {
+      const p = JSON.parse(localStorage.getItem(ARSON_PRICES_KEY) || 'null');
+      const it = p && p.items && p.items[String(itemId)];
+      if (it) return { price: Number(it.price) || 0, name: it.name || '', tool: !!it.tool, pricesAt: p.at || null };
+    } catch (_) {}
+    return { price: null, name: '', tool: false, pricesAt: null };
+  }
+  function loadArsonJobs() {
+    try {
+      const j = JSON.parse(localStorage.getItem(ARSON_JOBS_KEY) || '{}') || {};
+      const cutoff = now() - ARSON_JOB_TTL_MS;
+      for (const k of Object.keys(j)) if (!j[k] || (j[k].updatedAt || 0) < cutoff) delete j[k];
+      return j;
+    } catch (_) { return {}; }
+  }
+  function saveArsonJobs(j) {
+    try { localStorage.setItem(ARSON_JOBS_KEY, JSON.stringify(j)); } catch (_) {}
+  }
+  function trackArsonAttempt(c, result, outcome) {
+    if (!c || !c.chain) return;
+    const jobs = loadArsonJobs();
+    const job = jobs[c.chain] || (jobs[c.chain] = { scenario: c.group || '', building: c.sub || '', startedAt: now(), tries: [] });
+    if (c.group) job.scenario = c.group;
+    if (c.sub) job.building = c.sub;
+    const ok = /^success$|^inquired$/i.test(String(result || ''));
+    const story = Array.isArray(outcome && outcome.story) ? outcome.story.join(' ') : String((outcome && outcome.story) || '');
+    job.tries.push({
+      at: now(), step: c.step, result: String(result || ''), item: c.item || '', name: c.itemName || '',
+      price: c.itemPrice, tool: !!c.itemTool, burn: c.burn ? c.burn.value : null,
+      story: ok ? undefined : story.slice(0, 240),
+    });
+    if (job.tries.length > 80) job.tries = job.tries.slice(-80);
+    job.updatedAt = now();
+    const isCollect = /^collect/i.test(c.step || '');
+    if (isCollect && ok) {
+      const items = {};
+      let cost = 0, failures = 0;
+      const failedSteps = [];
+      let lastBurn = null;
+      for (const t of job.tries) {
+        if (t.burn != null) lastBurn = t.burn;
+        const good = /^success$|^inquired$/i.test(t.result);
+        if (!good) {
+          failures++;
+          failedSteps.push({ step: t.step, result: t.result, item: t.item || undefined, name: t.name || undefined, story: t.story });
+        }
+        if (!t.item) continue;
+        const key = t.item + (good ? '' : ':failed');
+        const row = items[key] || (items[key] = { id: t.item, name: t.name, qty: 0, unitPrice: t.price, cost: 0, tool: t.tool, steps: [], failed: !good });
+        row.qty++;
+        if (!row.steps.includes(t.step)) row.steps.push(t.step);
+        // Tools (lighter, flamethrower, blanket) aren't used up; failed steps
+        // are listed separately and not costed (Torn doesn't confirm loss).
+        if (good && !t.tool && t.price != null) { row.cost += t.price; cost += t.price; }
+      }
+      const payout = Number(c.money) || 0;
+      c.job = {
+        chain: c.chain, scenario: job.scenario, building: job.building, startedAt: job.startedAt, finishedAt: now(),
+        items: Object.values(items), cost, payout, profit: payout - cost,
+        burn: c.burn ? c.burn.value : lastBurn, attempts: job.tries.length, failures, failedSteps,
+      };
+      delete jobs[c.chain];
+    }
+    saveArsonJobs(jobs);
+  }
   function crimesByType(json) {
     const db = json && (json.DB || json.db);
     return (db && db.crimesByType) || null;
@@ -123,6 +230,7 @@
             });
           } else if (Array.isArray(t.availableActions) || t.story) {
             ctx.arson.set(String(t.subID), { building: t.title || '', scenario: t.story || '' });
+            if (ctx.arsonTarget) ctx.arsonTarget.set(String(t.subID), compactTarget(t));
             for (const a of t.availableActions || []) {
               if (a && a.crimeID && a.title) setMeta('arsonActions', String(a.crimeID), String(a.title));
             }
@@ -300,7 +408,9 @@
 
     if (typeID === '13') {
       const job = ctx.arson.get(value1) || {};
+      const targetBefore = ctx.arsonTarget.get(value1) || null;
       ingestCrimesList(json);
+      const targetAfter = ctx.arsonTarget.get(value1) || null;
       const action = meta.arsonActions[crimeID] || ARSON_ACTION_FALLBACK[crimeID] || ('Action ' + crimeID);
       let scenario = job.scenario || '';
       let building = job.building || '';
@@ -310,6 +420,12 @@
       return Object.assign(base, {
         kind: 'arson', group: scenario, sub: building, step: action.replace(/\?$/, ''),
         final: /^collect/i.test(action) || rw.money > 0, item: value2 || '',
+      }, value2 ? (() => {
+        const p = arsonPriceOf(value2);
+        return { itemName: p.name, itemPrice: p.price, itemTool: p.tool, pricesAt: p.pricesAt };
+      })() : {}, {
+        target: targetAfter || targetBefore || undefined,
+        burn: burnOf(targetAfter) || burnOf(targetBefore) || undefined,
       });
     }
 
@@ -603,6 +719,9 @@
 
     let crime = null;
     try { crime = buildCrime(typeID, params, json, outcome, crackDelta); } catch (e) { log('buildCrime failed', e); }
+    if (crime && crime.kind === 'arson') {
+      try { trackArsonAttempt(crime, getResult(outcome), outcome); } catch (e) { log('arson job tracking failed', e); }
+    }
 
     const record = {
       typeID,
@@ -629,6 +748,9 @@
 
     window.dispatchEvent(new CustomEvent('torn-suite:outcomedb-saved', { detail: record }));
     document.dispatchEvent(new CustomEvent('torn-suite:outcomedb-saved', { detail: record }));
+    // CustomEvent.detail doesn't cross into isolated-world content scripts;
+    // postMessage does (Arsonist's Ledger uses it to count items used per job).
+    try { window.postMessage({ __tsOdb: 'saved', record: { typeID: record.typeID, result: record.result, crime: record.crime || null, savedAt: record.savedAt } }, location.origin); } catch (_) {}
     log('saved record #' + record.id, record);
 
     // Cracking: payout isn't in outcome.rewards. Keep a small debug snapshot
@@ -651,11 +773,83 @@
     return true;
   }
 
+  // ---------------------------------------------------------------------
+  // Arson recorder (2026-12-09): keeps the RAW arson responses (crimesList
+  // and every attempt) plus a text snapshot of the arson cards, so the real
+  // field names for burn %, job targets ("under 20% burn", "100% burn") and
+  // failure reasons can be read off real data. Separate IndexedDB
+  // 'ArsonRecorder' (never touches OutcomeDB_Local), ring buffer of the last
+  // RECORDER_MAX entries. Off: localStorage 'ts-arson-recorder' = '0'.
+  // Download/clear it from Arsonist's Ledger \u2192 Recipes \u2192 Arson recorder.
+  // ---------------------------------------------------------------------
+  const RECORDER_DB = 'ArsonRecorder';
+  const RECORDER_MAX = 250;
+  const RECORDER_MAX_CHARS = 250000;
+  let recorderDb = null;
+  function recorderOn() {
+    try { return localStorage.getItem('ts-arson-recorder') !== '0'; } catch (_) { return true; }
+  }
+  function openRecorder() {
+    if (recorderDb) return Promise.resolve(recorderDb);
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(RECORDER_DB, 1);
+      req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('log')) req.result.createObjectStore('log', { keyPath: 'id', autoIncrement: true }); };
+      req.onsuccess = () => { recorderDb = req.result; resolve(recorderDb); };
+      req.onerror = () => reject(req.error);
+    });
+  }
+  function arsonCardsSnapshot() {
+    try {
+      return [...document.querySelectorAll('.arson-root .crime-option-sections')].slice(0, 20).map((card) => {
+        const c = card.cloneNode(true);
+        c.querySelectorAll('[class^="pyro-"], [class*=" pyro-"]').forEach((n) => n.remove());
+        const meter = card.querySelector('[class*="fireMeter"]');
+        return {
+          text: (c.innerText || c.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 600),
+          meter: meter ? { text: (meter.textContent || '').trim().slice(0, 80), style: (meter.getAttribute('style') || '').slice(0, 200), aria: meter.getAttribute('aria-valuenow') || meter.getAttribute('aria-label') || '' } : null,
+          pending: card.classList.contains('pending-collect'),
+        };
+      });
+    } catch (_) { return []; }
+  }
+  function isArsonResponse(json, url) {
+    const p = urlParams(url);
+    if (p.get('typeID') === '13') return true;
+    const cbt = crimesByType(json);
+    return !!(cbt && Array.isArray(cbt.targets) && cbt.targets.some((t) => t && (t.story || Array.isArray(t.availableActions)) && !Array.isArray(t.password)));
+  }
+  async function recordArsonRaw(text, json, url) {
+    if (!recorderOn() || !isArsonResponse(json, url)) return;
+    try {
+      const db = await openRecorder();
+      const cleanUrl = String(url || '').replace(/([?&](rfcv|token|key)=)[^&]*/gi, '$1\u2026');
+      const entry = {
+        at: now(), url: cleanUrl, step: urlParams(url).get('step') || '',
+        crimeID: urlParams(url).get('crimeID') || '', value1: urlParams(url).get('value1') || '', value2: urlParams(url).get('value2') || '',
+        lastCard: lastArsonCard && now() - lastArsonCard.at < ARSON_TITLE_TTL_MS ? lastArsonCard : null,
+        cards: arsonCardsSnapshot(),
+        body: text.length > RECORDER_MAX_CHARS ? text.slice(0, RECORDER_MAX_CHARS) : text,
+        truncated: text.length > RECORDER_MAX_CHARS,
+      };
+      const tx = db.transaction('log', 'readwrite');
+      const store = tx.objectStore('log');
+      store.add(entry);
+      const cnt = store.count();
+      cnt.onsuccess = () => {
+        let extra = cnt.result - RECORDER_MAX;
+        if (extra <= 0) return;
+        const cur = store.openCursor();
+        cur.onsuccess = () => { const c = cur.result; if (!c || extra-- <= 0) return; c.delete(); c.continue(); };
+      };
+    } catch (e) { log('arson recorder failed', e); }
+  }
+
   async function parseAndMaybeSave(text, url, source, force, moneyBefore) {
     if (!text || typeof text !== 'string') return;
     if (!force && !isCrimeUrl(url) && !/"outcome"\s*:/.test(text)) return;
     let json;
     try { json = JSON.parse(text); } catch (_) { return; }
+    recordArsonRaw(text, json, url);
     try { await saveOutcome(json, url, source, moneyBefore); }
     catch (e) { log('save failed: ' + (e && e.message ? e.message : e), e); }
   }
