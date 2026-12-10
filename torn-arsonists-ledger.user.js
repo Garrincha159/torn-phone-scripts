@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Torn Arsonist's Ledger David
 // @namespace   https://greasyfork.org/en/users/942572-yukio-mizsima/david
-// @version     2.1.0.202612091503
+// @version     2.1.0.202612100830
 // @description Arson profit-per-nerve calculator - phone build of the Torn Suite ledger: your recipes, suggestions, recipe form, observed payouts, item countdown, sync
 // @icon        https://www.google.com/s2/favicons?sz=64&domain=torn.com
 // @author      Yukio [906148], patched for David
@@ -6295,7 +6295,7 @@ Click to switch or keep yours.`;
     if (u && cr.chain && u.chain && u.chain !== String(cr.chain)) u = null; // a new job on the same scenario/building
     const step = String(cr.step || "").toLowerCase();
     const ok = String(rec.result || "").toLowerCase() === "success";
-    if (step === "collect" && ok) {
+    if (step === "collect" && ok || step === "failed") {
       if (jobUsage[key]) {
         delete jobUsage[key];
         saveJobUsage();

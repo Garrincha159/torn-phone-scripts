@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Torn OutcomeDB Mobile
 // @namespace   torn-suite/david
-// @version     2.1.0.202612091503
+// @version     2.1.0.202612100830
 // @description Records every crime attempt (cracking, forgery, arson, disposal) on the phone and exports/imports the log so it can be managed in the Torn Suite DB viewer on the MacBook.
 // @match       https://www.torn.com/page.php?sid=crimes*
 // @match       https://www.torn.com/loader.php?sid=crimes*
@@ -95,6 +95,7 @@
   meta.arsonNerve = meta.arsonNerve || {};     // arson action crimeID -> nerve cost (from the job list)
   meta.forgeryNerve = meta.forgeryNerve || {};   // forgery step crimeID -> nerve cost
   meta.disposal = meta.disposal || {};  // method crimeID -> { job, method, nerve } (each crimeID = one job type + method)
+  meta.arsonFailed = meta.arsonFailed || {};         // job subID -> when its failure was saved
   meta.arsonObjectives = meta.arsonObjectives || {}; // scenario -> { list:[{type,title,value}], motives:[] }
   let metaDirty = false;
   let metaTimer = 0;
@@ -234,7 +235,7 @@
     if (job.tries.length > 80) job.tries = job.tries.slice(-80);
     job.updatedAt = now();
     const isCollect = /^collect/i.test(c.step || '');
-    if (isCollect && ok) {
+    if ((isCollect && ok) || c.step === 'Failed') {
       const items = {};
       let cost = 0, failures = 0;
       const failedSteps = [];
@@ -295,6 +296,7 @@
         }
         for (const t of cbt.targets) {
           if (t && t.story && !Array.isArray(t.password)) rememberScenarioObjectives(t.story, arsonObjectives(t));
+          if (t && t.failReason && !Array.isArray(t.password)) recordArsonFailure(t);
         }
       }
       if (Array.isArray(cbt.objects)) {
@@ -922,6 +924,72 @@
       };
     } catch (e) { log('arson recorder failed', e); }
   }
+
+  // ---------------------------------------------------------------------
+  // Failed arson jobs (verified live 2026-12-10): Torn never sends an attempt
+  // for them. The job stays in crimesList with availableActions [] and
+  // failReason ("The target did not sustain enough damage", "...damage within
+  // the required range", "The circumstances of the fire were too suspicious"),
+  // then disappears. We save one synthetic record per failed job (step
+  // "Failed", result "failed") carrying the reason, final burn % and
+  // objectives, and close the job log like a Collect would.
+  // ---------------------------------------------------------------------
+  const failedSeen = new Set();
+  async function recordArsonFailure(t, at) {
+    if (!t || !t.failReason || t.subID == null) return;
+    const id = String(t.subID);
+    if (failedSeen.has(id) || (meta.arsonFailed && meta.arsonFailed[id])) return;
+    failedSeen.add(id);
+    setMeta('arsonFailed', id, at || now());
+    const st = arsonStateOf(t);
+    const crime = {
+      kind: 'arson', crimeID: 'fail', chain: id, group: t.story || '', sub: t.title || '', step: 'Failed', final: true,
+      money: 0, items: [], other: [], failReason: String(t.failReason),
+      state: st || undefined, burn: st && st.damage != null ? { value: st.damage, key: 'damage' } : undefined,
+      target: compactTarget(t),
+    };
+    const outcome = { result: 'failed', story: [String(t.failReason)], rewards: [] };
+    try { trackArsonAttempt(crime, 'failed', outcome); } catch (_) {}
+    const record = {
+      typeID: '13', crime, savedAt: at || now(), source: 'fail-detect',
+      url: 'https://www.torn.com/page.php?sid=crimesData&step=attempt&typeID=13&crimeID=fail&value1=' + id,
+      outcome, result: 'failed', additionalData: { title: t.story || '', building: t.title || '', titleSource: 'crimesList' },
+      fingerprint: hashString('arsonfail|' + id),
+    };
+    try {
+      const db = await openDb();
+      await new Promise((resolve, reject) => {
+        const req = db.transaction(STORE, 'readwrite').objectStore(STORE).put(record);
+        req.onsuccess = () => { record.id = req.result; resolve(); };
+        req.onerror = () => reject(req.error);
+      });
+      document.dispatchEvent(new CustomEvent('torn-suite:outcomedb-saved', { detail: record }));
+      try { window.postMessage({ __tsOdb: 'saved', record: { typeID: '13', result: 'failed', crime, savedAt: record.savedAt } }, location.origin); } catch (_) {}
+      log('saved failed arson job ' + id + ': ' + t.failReason);
+    } catch (e) { failedSeen.delete(id); log('failed-job save failed', e); }
+  }
+  // Pick up failed jobs the recorder saw before this existed (or while the page was closed).
+  async function backfillArsonFailures() {
+    try {
+      const dbs = indexedDB.databases ? await indexedDB.databases() : [];
+      if (dbs.length && !dbs.some((d) => d.name === 'ArsonRecorder')) return;
+      const rdb = await openRecorder();
+      const rows = await new Promise((resolve) => {
+        const out = [];
+        const cur = rdb.transaction('log', 'readonly').objectStore('log').openCursor();
+        cur.onsuccess = () => { const c = cur.result; if (!c) return resolve(out); if (c.value && c.value.step === 'crimesList' && /failReason/.test(c.value.body || '')) out.push(c.value); c.continue(); };
+        cur.onerror = () => resolve(out);
+      });
+      const last = new Map();
+      for (const e of rows) {
+        let ts = [];
+        try { ts = (crimesByType(JSON.parse(e.body)) || {}).targets || []; } catch (_) { continue; }
+        for (const t of ts) if (t && t.failReason) last.set(String(t.subID), { t, at: e.at });
+      }
+      for (const { t, at } of last.values()) await recordArsonFailure(t, at);
+    } catch (e) { log('failed-job backfill skipped', e); }
+  }
+  setTimeout(backfillArsonFailures, 6000);
 
   async function parseAndMaybeSave(text, url, source, force, moneyBefore) {
     if (!text || typeof text !== 'string') return;
