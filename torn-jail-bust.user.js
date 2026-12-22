@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         BUSTR + Jail lols: Bust Button (Mobile)
 // @namespace    https://github.com/Garrincha159/torn-phone-scripts
-// @version      1.0.0.202612222257
-// @description  BUSTR's busts-left counter and hardness column, plus Jail lols' busting on one big button. Hardest first up to your max; 150 and under for the last 3 busts.
+// @version      1.1.0.202612222303
+// @description  BUSTR's busts-left counter and hardness column, plus Jail lols' busting on one big button. Hardest first up to your max; 150 and under with 3 busts left; easiest under 100 with 2 or 1 left.
 // @author       Adobi & Ironhydedragon, RussianRob (BUSTR); Ahab [1735214] (Jail lols); merged for Garrincha [539752]
 // @match        https://www.torn.com/*
 // @license      MIT
@@ -1041,13 +1041,14 @@ function renderHardnessRows() {
 
 ////////  JAIL BUSTING (from Jail lols by Ahab [1735214])  ////////
 // One Enter press (or one click on Bust) = at most one bust request.
-//   more than LOW_BUSTS_LEFT busts left : hardest prisoner at or under "Max hardness"
-//   LOW_BUSTS_LEFT..1 busts left        : hardest prisoner at or under "Last 3 max" (150)
-//   0 busts left                        : Enter does nothing
+//   4 or more busts left : hardest prisoner at or under "Max hardness"
+//   3 left               : hardest prisoner at or under "3 left max" (150)
+//   2 or 1 left          : easiest prisoner at or under "2-1 left max" (99)
+//   0 left               : Enter does nothing
 // Nobody to bust on this page: Enter changes page instead.
 //   not on the last page -> last page;  on the last page -> the one before it
-const LOW_BUSTS_LEFT = 3;
 const DEFAULT_LOW_MAX = 150;
+const DEFAULT_LAST_MAX = 99;
 const MOBILE = true; // true: big thumb button instead of the small Bust button
 
 const jailStyles = `
@@ -1145,6 +1146,7 @@ function initJailBusting() {
   };
   const maxHardness = () => readNumber('hardnessValue', null);
   const lowMax = () => readNumber('bustrLowMax', DEFAULT_LOW_MAX);
+  const lastMax = () => readNumber('bustrLastMax', DEFAULT_LAST_MAX);
   const nervePerBust = () => readNumber('bustNerve', 5);
   const setMsg = (text) => $(MSG).text(text);
 
@@ -1167,13 +1169,15 @@ function initJailBusting() {
     if (!bustrStatsReady) return { stop: 'Waiting for the busts-left count from the API...' };
     const left = getAvailableBusts();
     if (left <= 0) return { stop: `0 busts left (${getPenaltyScore()} / ${getPenaltyThreshold()}), Enter is paused` };
-    return { left, cap: left <= LOW_BUSTS_LEFT ? Math.min(maxHardness(), lowMax()) : maxHardness() };
+    if (left <= 2) return { left, cap: Math.min(maxHardness(), lastMax()), easiest: true };
+    if (left === 3) return { left, cap: Math.min(maxHardness(), lowMax()) };
+    return { left, cap: maxHardness() };
   }
 
-  const targets = (cap) =>
+  const targets = ({ cap, easiest }) =>
     Object.entries(prisoners)
       .filter(([, hardness]) => hardness <= cap)
-      .sort((a, b) => b[1] - a[1]);
+      .sort((a, b) => (easiest ? a[1] - b[1] : b[1] - a[1]));
 
   const rowOf = (id) => $(`.user-info-list-wrap a.user.name[href$="XID=${id}"]`).closest('li');
   const idOf = (link) => ((link.getAttribute('href') || '').match(/XID=(\d+)/) || [])[1];
@@ -1185,7 +1189,7 @@ function initJailBusting() {
   //// Rendering
   function updateCount() {
     const p = plan();
-    const list = p.stop ? [] : targets(p.cap);
+    const list = p.stop ? [] : targets(p);
     $('#hardCount').text(p.stop ? ' | paused' : ` | ${list.length} to bust (max ${p.cap})`);
     $('.bustr-next').removeClass('bustr-next');
     if (list.length) rowOf(list[0][0]).addClass('bustr-next');
@@ -1210,7 +1214,7 @@ function initJailBusting() {
     if (p.stop) return setMsg(p.stop);
     const nerve = currentNerve();
     if (nerve !== null && nerve < nervePerBust()) return setMsg('Not enough nerve to bust');
-    const list = targets(p.cap);
+    const list = targets(p);
     if (list.length) return setMsg(`Next bust: hardness ${list[0][1]} (max ${p.cap}, ${p.left} left)`);
     const page = nextPage();
     setMsg(`Nobody at ${p.cap} or under here (${p.left} left). Next: ${page ? 'page ' + page : 'refresh'}`);
@@ -1349,7 +1353,7 @@ function initJailBusting() {
     if (nerve !== null && nerve < nervePerBust()) return setMsg('Not enough nerve to bust');
     if (!Object.keys(prisoners).length) readPrisonersFromPage();
 
-    const list = targets(p.cap);
+    const list = targets(p);
     busy = true;
     if (!list.length) {
       const page = nextPage();
@@ -1457,8 +1461,10 @@ function initJailBusting() {
     <span class="bustr-controls">
       <label for="hardnessScore">Max hardness:</label>
       <input id="hardnessScore" class="bustr-num" type="number" min="0" style="width:50px"/>
-      <label for="bustrLowMax">Last ${LOW_BUSTS_LEFT} max:</label>
+      <label for="bustrLowMax">3 left max:</label>
       <input id="bustrLowMax" class="bustr-num" type="number" min="0" style="width:50px"/>
+      <label for="bustrLastMax">2-1 left max:</label>
+      <input id="bustrLastMax" class="bustr-num" type="number" min="0" style="width:50px"/>
       <label for="bustNerve">Nerve per bust:</label>
       <input id="bustNerve" type="range" min="2" max="5" step="1" style="width:50px"/>
       <span id="bustNerveValue"></span>
@@ -1472,6 +1478,7 @@ function initJailBusting() {
   }
   $('#hardnessScore').val(maxHardness() === null ? '' : maxHardness());
   $('#bustrLowMax').val(lowMax());
+  $('#bustrLastMax').val(lastMax());
   $('#bustNerve').val(nervePerBust());
 
   function paintSlider(hover) {
@@ -1501,6 +1508,7 @@ function initJailBusting() {
   };
   $('#hardnessScore').on('input', saveNumber('hardnessValue'));
   $('#bustrLowMax').on('input', saveNumber('bustrLowMax'));
+  $('#bustrLastMax').on('input', saveNumber('bustrLastMax'));
 
   // Enter on the focused button must not also fire its click.
   $('#bustBtn, #bustrBig')
