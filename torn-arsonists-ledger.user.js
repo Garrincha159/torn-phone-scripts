@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Torn Arsonist's Ledger David
 // @namespace   https://greasyfork.org/en/users/942572-yukio-mizsima/david
-// @version     2.1.0.202612100830
+// @version     2.1.0.202612240711
 // @description Arson profit-per-nerve calculator - phone build of the Torn Suite ledger: your recipes, suggestions, recipe form, observed payouts, item countdown, sync
 // @icon        https://www.google.com/s2/favicons?sz=64&domain=torn.com
 // @author      Yukio [906148], patched for David
@@ -5016,7 +5016,6 @@
     }
     if (learned) {
       saveRecipeMemory();
-      console.log(`[Arsonist's Ledger] Learned ${learned} new recipe(s) from suggestions.`);
     }
     return learned;
   }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Torn OutcomeDB Mobile
 // @namespace   torn-suite/david
-// @version     2.1.0.202612100830
+// @version     2.1.0.202612240711
 // @description Records every crime attempt (cracking, forgery, arson, disposal) on the phone and exports/imports the log so it can be managed in the Torn Suite DB viewer on the MacBook.
 // @match       https://www.torn.com/page.php?sid=crimes*
 // @match       https://www.torn.com/loader.php?sid=crimes*
@@ -56,10 +56,15 @@
   document.addEventListener('click', rememberArsonCard, true);
   document.addEventListener('keydown', rememberArsonCard, true);
 
+  // Problems always show. Routine lines show only with localStorage 'ts-debug' = '1':
+  // the console keeps every logged object alive, so each save held its record in memory.
+  const DEBUG = (() => { try { return localStorage.getItem('ts-debug') === '1'; } catch (_) { return false; } })();
   function log(msg, obj) {
     try {
       const text = '[outcome] ' + msg;
-      if (obj !== undefined) console.log(text, obj);
+      if (obj instanceof Error || (typeof DOMException === 'function' && obj instanceof DOMException) || /failed/.test(msg) && obj !== undefined) console.warn(text, String((obj && obj.stack) || obj));
+      else if (!DEBUG) return;
+      else if (obj !== undefined) console.log(text, obj);
       else console.log(text);
     } catch (_) {}
   }
@@ -94,6 +99,9 @@
   const arsonNerveOf = (cid) => (meta.arsonNerve[cid] != null ? meta.arsonNerve[cid] : ARSON_NERVE_FALLBACK[cid] != null ? ARSON_NERVE_FALLBACK[cid] : null);
   meta.arsonNerve = meta.arsonNerve || {};     // arson action crimeID -> nerve cost (from the job list)
   meta.forgeryNerve = meta.forgeryNerve || {};   // forgery step crimeID -> nerve cost
+  meta.forgeryItems = meta.forgeryItems || {};   // project parentCrimeID -> [Torn item ids the project uses]
+  meta.forgeryTools = meta.forgeryTools || {};   // Torn item id -> label, for tools that aren't used up
+  meta.forgeryUsable = meta.forgeryUsable || {}; // Torn item id -> {label, type} for materials steps use up
   meta.disposal = meta.disposal || {};  // method crimeID -> { job, method, nerve } (each crimeID = one job type + method)
   meta.arsonFailed = meta.arsonFailed || {};         // job subID -> when its failure was saved
   meta.arsonObjectives = meta.arsonObjectives || {}; // scenario -> { list:[{type,title,value}], motives:[] }
@@ -273,6 +281,25 @@
     return (db && db.crimesByType) || null;
   }
 
+  // Fully revealed passwords in Torn's own target list, handed to the Cracking Helper
+  // (isolated world) through postMessage. Rows: [target ID, service, WORD].
+  const revealed = new Map();
+  let revealedNew = [];
+  function noteRevealedPassword(t) {
+    const w = t.password.map((c) => String((c && c.char) || '')).join('').toUpperCase();
+    if (!w || w.includes('*') || revealed.has(t.ID)) return;
+    const row = [t.ID, String(t.service || ''), w];
+    revealed.set(t.ID, row);
+    if (!revealedNew.length) setTimeout(() => { const rows = revealedNew; revealedNew = []; postRevealed(rows); }, 0);
+    revealedNew.push(row);
+  }
+  function postRevealed(rows) {
+    try { if (rows.length) window.postMessage({ __tsCrack: 'revealed', rows }, location.origin); } catch (_) {}
+  }
+  window.addEventListener('message', (e) => {
+    if (e.source === window && e.data && e.data.__tsCrack === 'want') postRevealed([...revealed.values()]);
+  });
+
   function ingestCrimesList(json) {
     const cbt = crimesByType(json);
     if (!cbt || typeof cbt !== 'object') return;
@@ -285,6 +312,7 @@
               type: t.title || '', service: t.service || '', len: t.password.length,
               nerve: t.nerve, isCracked: !!t.isCracked,
             });
+            noteRevealedPassword(t);
           } else if (Array.isArray(t.availableActions) || t.story) {
             ctx.arson.set(String(t.subID), { building: t.title || '', scenario: t.story || '' });
             if (ctx.arsonTarget) ctx.arsonTarget.set(String(t.subID), compactTarget(t));
@@ -311,6 +339,8 @@
           if (!b || !b.parentCrimeID) continue;
           const title = String(b.title || '').replace(/^Begin\s+/i, '').replace(/\s+project$/i, '');
           setMeta('forgery', String(b.parentCrimeID), { title, steps: Array.isArray(b.steps) ? b.steps.map(String) : [] });
+          const ids = ((b.additionalInfo && b.additionalInfo.items) || []).map((it) => it && it.ID).filter(Boolean).map(String);
+          if (ids.length) setMeta('forgeryItems', String(b.parentCrimeID), ids);
         }
       }
       if (Array.isArray(cbt.projects)) {
@@ -323,6 +353,12 @@
           });
           if (pr.crimeID && pr.title) setMeta('forgeryStep', String(pr.crimeID), String(pr.title));
           if (pr.crimeID && typeof pr.nerve === 'number') setMeta('forgeryNerve', String(pr.crimeID), pr.nerve);
+          for (const it of (pr.requirements && pr.requirements.items) || []) {
+            if (it && it.value && it.consume === false) setMeta('forgeryTools', String(it.value), String(it.label || ''));
+          }
+          for (const it of (pr.additionalInfo && pr.additionalInfo.usableItems) || []) {
+            if (it && it.itemID) setMeta('forgeryUsable', String(it.itemID), { label: String(it.label || ''), type: String(it.type || '') });
+          }
         }
       }
     } catch (e) { log('crimesList ingest failed', e); }
@@ -969,24 +1005,42 @@
     } catch (e) { failedSeen.delete(id); log('failed-job save failed', e); }
   }
   // Pick up failed jobs the recorder saw before this existed (or while the page was closed).
+  const FAIL_SCAN_KEY = 'ts-arson-fail-scan'; // last recorder entry already checked
   async function backfillArsonFailures() {
     try {
       const dbs = indexedDB.databases ? await indexedDB.databases() : [];
       if (dbs.length && !dbs.some((d) => d.name === 'ArsonRecorder')) return;
       const rdb = await openRecorder();
-      const rows = await new Promise((resolve) => {
-        const out = [];
-        const cur = rdb.transaction('log', 'readonly').objectStore('log').openCursor();
-        cur.onsuccess = () => { const c = cur.result; if (!c) return resolve(out); if (c.value && c.value.step === 'crimesList' && /failReason/.test(c.value.body || '')) out.push(c.value); c.continue(); };
-        cur.onerror = () => resolve(out);
+      // One entry at a time, and only entries added since the last scan: entries
+      // are up to 250 KB each, and all of them used to be read on every page load.
+      const store = () => rdb.transaction('log', 'readonly').objectStore('log');
+      const newest = await new Promise((resolve) => {
+        const q = store().openKeyCursor(null, 'prev');
+        q.onsuccess = () => resolve(q.result ? Number(q.result.key) : 0);
+        q.onerror = () => resolve(0);
       });
+      let from = 0;
+      try { from = Number(localStorage.getItem(FAIL_SCAN_KEY)) || 0; } catch (_) {}
+      if (from > newest) from = 0; // the recorder database was recreated
+      if (!newest || from === newest) return;
       const last = new Map();
-      for (const e of rows) {
-        let ts = [];
-        try { ts = (crimesByType(JSON.parse(e.body)) || {}).targets || []; } catch (_) { continue; }
-        for (const t of ts) if (t && t.failReason) last.set(String(t.subID), { t, at: e.at });
-      }
+      const complete = await new Promise((resolve) => {
+        const cur = store().openCursor(IDBKeyRange.bound(from, newest, true, false));
+        cur.onsuccess = () => {
+          const c = cur.result;
+          if (!c) return resolve(true);
+          const e = c.value;
+          if (e && e.step === 'crimesList' && /failReason/.test(e.body || '')) {
+            try {
+              for (const t of (crimesByType(JSON.parse(e.body)) || {}).targets || []) if (t && t.failReason) last.set(String(t.subID), { t, at: e.at });
+            } catch (_) {}
+          }
+          c.continue();
+        };
+        cur.onerror = () => resolve(false);
+      });
       for (const { t, at } of last.values()) await recordArsonFailure(t, at);
+      if (complete) try { localStorage.setItem(FAIL_SCAN_KEY, String(newest)); } catch (_) {}
     } catch (e) { log('failed-job backfill skipped', e); }
   }
   setTimeout(backfillArsonFailures, 6000);
