@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Racing Helper
 // @namespace    torn-suite/david
-// @version      1.2.0.202612260751
+// @version      1.2.1.202612260805
 // @description  Custom Events: remembered sorter and filters, auto-confirm for the Join button, and your saved car per track.
 // @author       Garrincha [539752]
 // @match        https://www.torn.com/page.php?sid=racing*
@@ -168,7 +168,7 @@
   // ---- UI ----
   const CSS = `
 .tsr-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:10px;padding:6px 10px;border-radius:5px;box-sizing:border-box;
-  background:var(--default-bg-panel-color,#333);color:var(--default-color,#ddd);font:12px/1.3 Arial,sans-serif}
+  background:#333;color:#ddd;font:12px/1.3 Arial,sans-serif}
 .tsr-bar select,.tsr-bar button{height:28px;box-sizing:border-box;margin:0;padding:0 8px;border:1px solid #666;border-radius:4px;
   background:#222;color:#eee;font:12px Arial,sans-serif;cursor:pointer;touch-action:manipulation}
 .tsr-bar label{display:inline-flex;align-items:center;gap:6px;cursor:pointer;touch-action:manipulation}
@@ -184,7 +184,7 @@ ul.events-list>li.tsr-hide{display:none!important}
 .tsr-grp b{font-weight:bold}
 .tsr-bar input[type=number],.tsr-bar input[type=text]{width:58px;height:26px;padding:0 6px;box-sizing:border-box;border:1px solid #666;border-radius:4px;background:#222;color:#eee;font:12px Arial,sans-serif}
 .tsr-bar input[type=text]{width:150px}
-.tsr-note{margin-top:10px;padding:10px;border:2px solid #82b500;border-radius:5px;background:var(--default-bg-panel-color,#333);color:var(--default-color,#ddd);font:13px/1.4 Arial,sans-serif}
+.tsr-note{margin-top:10px;padding:10px;border:2px solid #82b500;border-radius:5px;background:#333;color:#ddd;font:13px/1.4 Arial,sans-serif}
 .tsr-note button,.tsr-save{margin-left:8px;height:26px;padding:0 10px;border:0;border-radius:4px;background:#82b500;color:#fff;font:bold 12px Arial,sans-serif;cursor:pointer;touch-action:manipulation}
 a.btn-action-joinRace.tsr-car{display:flex!important;align-items:center;justify-content:center;gap:8px;box-sizing:border-box;width:100%;min-height:64px;margin:4px 0;
   border:3px solid #82b500;border-radius:8px;font-size:24px!important;font-weight:bold;line-height:1.2;text-align:center;touch-action:manipulation}
@@ -195,7 +195,7 @@ a.btn-action-joinRace.tsr-car{display:flex!important;align-items:center;justify-
 @media (max-width:784px){
   .events-list .event-header li.car{position:relative;white-space:nowrap}
   .events-list .event-header li.car>span.d-hide{display:inline-block;max-width:calc(100% - 56px);overflow:hidden;text-overflow:ellipsis;vertical-align:top}
-  .tsr-drv{display:block;position:absolute;right:4px;top:0;bottom:0;height:16px;margin:auto 0;line-height:16px;font-size:11px;font-weight:bold;color:var(--default-color,#ddd)}
+  .tsr-drv{display:block;position:absolute;right:4px;top:0;bottom:0;height:16px;margin:auto 0;line-height:16px;font-size:11px;font-weight:bold;color:#ddd}
   .tsr-drv.tsr-full{color:#ff794c}
   .tsr-bar{padding:8px 10px}
   .tsr-bar select,.tsr-bar button{height:38px;font-size:16px}
