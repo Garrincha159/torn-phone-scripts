@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Racing Helper
 // @namespace    torn-suite/david
-// @version      1.1.0.202612222217
+// @version      1.2.0.202612260751
 // @description  Custom Events: remembered sorter and filters, auto-confirm for the Join button, and your saved car per track.
 // @author       Garrincha [539752]
 // @match        https://www.torn.com/page.php?sid=racing*
@@ -141,10 +141,22 @@
     }
     return true;
   }
+  // Phone layout hides the drivers until a race is opened: show "38/100" on the line itself.
+  function showDrivers(r) {
+    const cell = r.querySelector('.event-header li.car');
+    const n = ownText(r.querySelector('li.drivers')).match(/\d+/g);
+    if (!cell || !n || n.length < 2) return;
+    let b = cell.querySelector('.tsr-drv');
+    if (!b) { b = document.createElement('span'); b.className = 'tsr-drv'; cell.appendChild(b); }
+    const txt = n[0] + '/' + n[1];
+    if (b.textContent !== txt) b.textContent = txt;
+    b.classList.toggle('tsr-full', +n[0] >= +n[1]);
+  }
+
   function filterList(ul, bar) {
     const rows = [...ul.children].filter((r) => r.querySelector('.startTime'));
     let shown = 0;
-    rows.forEach((r) => { const ok = passes(r); r.classList.toggle('tsr-hide', !ok); if (ok) shown++; });
+    rows.forEach((r) => { showDrivers(r); const ok = passes(r); r.classList.toggle('tsr-hide', !ok); if (ok) shown++; });
     const n = activeFilters();
     const label = 'Filters' + (n ? ' (' + n + ')' : '') + (prefs.open ? ' ▴' : ' ▾');
     const btn = bar.querySelector('.tsr-fbtn'), cnt = bar.querySelector('.tsr-count');
@@ -179,7 +191,12 @@ a.btn-action-joinRace.tsr-car{display:flex!important;align-items:center;justify-
 .tsr-th{cursor:pointer}
 .tsr-th:hover,.tsr-on{color:#8abeef!important}
 .tsr-arrow{position:absolute;margin-left:1px;font-size:7px;pointer-events:none}
+.tsr-drv{display:none}
 @media (max-width:784px){
+  .events-list .event-header li.car{position:relative;white-space:nowrap}
+  .events-list .event-header li.car>span.d-hide{display:inline-block;max-width:calc(100% - 56px);overflow:hidden;text-overflow:ellipsis;vertical-align:top}
+  .tsr-drv{display:block;position:absolute;right:4px;top:0;bottom:0;height:16px;margin:auto 0;line-height:16px;font-size:11px;font-weight:bold;color:var(--default-color,#ddd)}
+  .tsr-drv.tsr-full{color:#ff794c}
   .tsr-bar{padding:8px 10px}
   .tsr-bar select,.tsr-bar button{height:38px;font-size:16px}
   .tsr-bar select{flex:1 1 120px;min-width:0}
